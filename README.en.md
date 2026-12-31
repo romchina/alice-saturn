@@ -1,0 +1,86 @@
+# alice-saturn
+
+[中文](README.md) | **English**
+
+A universal **AliceSoft System 1–3 engine for Sega Saturn** written in pure Rust (`#![no_std]` + `alloc`) on top of [`romchina/segasaturn-rust`](https://github.com/romchina/segasaturn-rust) (`rustc_codegen_gcc`).
+
+*Ayumi-chan Monogatari Jissyaban* (`games/ayumi-live-256`) is included as a configuration example only. **This repository contains NO copyrighted game data, scripts, CGs, fonts, BIOS files, or audio tracks.** Users must supply legally owned original game files to build runnable disc images.
+
+## Key Features
+
+- **Hi-Res 256-color RGB888 Output**: VDP2 `1024×512` 8bpp bitmap + **CRAM Mode 2 (RGB888)**, defaulting to `640×448i` (`Y:400` centered with 24px vertical borders) with dynamic `640×480i` switching via `Y 232,1`.
+- **LWRAM-Safe Blitting**: Dual `640×480` framebuffers and `FONT16.BIN` reside in Low WRAM and flush dirty rectangles to VDP2 VRAM via **CPU-DMAC Ch1** (avoiding SCU DMA lockups on real Saturn hardware).
+- **Streaming DRI & CG Decoders**: Streams multi-disc `.DAT` archives on demand via `cdfs::DirCache` and zero-alloc `read_range`, with pure-Rust **PMS8 (256-color)**, **VSP (16-color)**, and **GL3** decoders.
+- **Full Japanese Bitmap Font Pipeline**: `AF16` (`8×16` + `16×16`) font format with Shift-JIS decoding, AliceSoft single-byte ANK-to-Zenkaku hiragana/symbol mapping (`ank_to_zenkaku_kuten`), and nearest-neighbor scaling for `24/32/48/64` pt text.
+- **Multi-Track CD-DA Audio**: Track 01 `MODE1/2352` + Tracks 02..99 Red Book `AUDIO`, automatically saving/resuming playback FAD across CD data reads.
+- **Saves & Input**: Saturn BIOS Backup RAM (`BUP`) save slots + global state with SMPC RTC timestamps, standard digital pad and Saturn Shuttle Mouse support.
+- **Data-Driven Configuration**: Per-game behavior lives in `ALICE.CFG` on the disc root. Compiled HWRAM footprint for `ayumi-live-256` is ~**93.2 KiB** (`text=93616, data=932, bss=900`).
+
+## Repository Layout
+
+```text
+Cargo.toml                    # Rust workspace (alice-sys3 + alice-saturn)
+crates/alice-sys3/            # Reusable AliceSoft System 1-3 engine crate (#![no_std] + alloc)
+apps/alice-saturn/            # Saturn executable entrypoint (saturn_main + panic diagnostic screen)
+games/ayumi-live-256/         # Example config only (ALICE.CFG + asset prep guide)
+tools/gen_font16.py           # Portable Shift-JIS 8x16/16x16 AF16 bitmap font generator
+tools/pack_alice_game.py      # Universal ISO-9660 staging & CD-DA WAV packager
+tools/amus2wav.cpp            # Optional host-side FM BGM -> WAV wrapper (build externally with ymfm/mako)
+build.ps1 / build.sh          # Cross-platform Docker build & BIN/CUE mastering scripts
+```
+
+## Compatibility
+
+- **Ready via `ALICE.CFG`**: Standard AliceSoft System 3.0 ADV / visual novel titles (e.g., *Ayumi-chan Monogatari* CD / Live-256).
+- **Small engine patches needed**: System 1/2 opcode deltas & `AG00.DAT` verb/object tables, PMS palette-bank reservations (*Rance 4/4.1/4.2*, *Mugen Houyou*), title-specific overrides (*Toushin Toshi II*, *Gakuen King*), or short PCM voice effects via `yaul::scsp`.
+- **Not supported**: System 3.5 / 3.9 / System 4.x (`.ALD`/`.AIN` VM architecture).
+
+## Quick Start
+
+### Prerequisites
+1. [`romchina/segasaturn-rust`](https://github.com/romchina/segasaturn-rust) with the `segasaturn-rust-toolchain:latest` Docker image.
+2. Python 3 + Pillow (for `gen_font16.py`), and optionally `ffmpeg` (for OGG/WAV CD-DA conversion).
+3. [Mednafen](https://mednafen.github.io/) with a legally obtained Japanese Saturn BIOS (or real Saturn + ODE / flash cart).
+
+### Build the `ayumi-live-256` Example
+
+See [games/ayumi-live-256/README.md](games/ayumi-live-256/README.md) for asset preparation details.
+
+```powershell
+# 1. Generate FONT16.BIN (use a clean Japanese Gothic font such as MTLc3m.ttf or BIZ-UDGothicR.ttc)
+python tools/gen_font16.py --out games/ayumi-live-256/FONT16.BIN --font <path/to/jp-font.ttf>
+
+# 2. Stage .DAT archives, ALICE.CFG, FONT16.BIN, and CD-DA WAVs
+python tools/pack_alice_game.py `
+  --game-dir <path/to/your/game/files> `
+  --cfg games/ayumi-live-256/ALICE.CFG `
+  --font games/ayumi-live-256/FONT16.BIN `
+  --cd-out games/ayumi-live-256/cd_stage `
+  --audio-out games/ayumi-live-256/audio_stage `
+  --extra-audio-ogg <optional original audio tracks...>
+
+# 3. Compile and master out/ayumi-live-256.{elf,iso,bin,cue}
+.\build.ps1 -Game ayumi-live-256 -SdkRoot <path/to/segasaturn-rust> -Run
+```
+
+Linux / macOS:
+
+```bash
+./build.sh --game ayumi-live-256 --sdk <path/to/segasaturn-rust> --run
+```
+
+> Both `build.ps1 -Run` and `build.sh --run` pass `-ss.xscale 2 -ss.yscale 2` to Mednafen so Hi-Res `640×448i` avoids 1× nearest-neighbor horizontal column drops. If using a 1× window, pass `-ss.videoip 1` or `-ss.correct_aspect 0`.
+
+## Porting Another AliceSoft Game
+
+1. Create `games/<game-id>/ALICE.CFG` (keys: `sys_ver`, `game_id`, `title`, `scenario_file`, `default_cg_file`, `y254_platform`, `ayumi_menu_fix`, `allow_480i`, `bup_prefix`, `bgm_track_base`, optional `track_N = T`, `is_yakata3_fd`, `is_ningyo`).
+2. Generate `FONT16.BIN` and run `tools/pack_alice_game.py` (all staged filenames must be ISO-9660 Level 1 uppercase 8.3).
+3. Optional: compile `tools/amus2wav.cpp` externally against `system3-sdl2` / `AliceHub`'s `makofm.cpp`, `mako_ymfm.cpp`, and `ymfm` sources to pre-render `AMUS.DAT` FM music into 44.1 kHz WAV tracks (or supply your own WAVs via `--pre-rendered-bgm-dir`).
+4. Run `.\build.ps1 -Game <game-id>` or `./build.sh --game <game-id>`.
+
+## License & Disclaimer
+
+- Source code is licensed under the [MIT License](LICENSE) (Copyright (c) 2026 romchina).
+- Built on [`romchina/segasaturn-rust`](https://github.com/romchina/segasaturn-rust) (MIT) with reference to [`yaul-org/libyaul`](https://github.com/yaul-org/libyaul) (MIT).
+- Opcode semantics and the optional host `tools/amus2wav.cpp` wrapper reference `system3-sdl2` / `AliceHub` (GPLv2) and `ymfm` (BSD-3-Clause); no upstream source files are bundled.
+- No copyrighted game assets, fonts, BIOS files, or audio tracks are included in this repository.

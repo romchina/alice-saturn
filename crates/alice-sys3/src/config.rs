@@ -1,0 +1,143 @@
+//! Data-driven per-game configuration loaded from `ALICE.CFG` on the disc root.
+
+use alloc::string::String;
+
+#[derive(Clone, Debug)]
+pub struct GameConfig {
+    pub sys_ver: u8,
+    pub game_id: String,
+    pub title: String,
+    pub scenario_file: String,
+    pub default_cg_file: String,
+    pub y254_platform: u16,
+    pub ayumi_menu_fix: bool,
+    pub allow_480i: bool,
+    pub bup_prefix: String,
+    pub bgm_track_base: u8,
+    /// Optional explicit music-page -> CD-DA track mapping (1-based music page index `1..=99`).
+    pub track_overrides: [u8; 100],
+    pub has_track_overrides: bool,
+    pub is_yakata3_fd: bool,
+    pub is_ningyo: bool,
+}
+
+impl GameConfig {
+    pub fn default_config() -> Self {
+        Self {
+            sys_ver: 3,
+            game_id: String::from("generic"),
+            title: String::from("Alice Saturn"),
+            scenario_file: String::from("ADISK.DAT"),
+            default_cg_file: String::from("ACG.DAT"),
+            y254_platform: 0,
+            ayumi_menu_fix: false,
+            allow_480i: true,
+            bup_prefix: String::from("ALICE"),
+            bgm_track_base: 2,
+            track_overrides: [0; 100],
+            has_track_overrides: false,
+            is_yakata3_fd: false,
+            is_ningyo: false,
+        }
+    }
+
+    pub fn parse(raw: &[u8]) -> Self {
+        let mut cfg = Self::default_config();
+        let text = core::str::from_utf8(raw).unwrap_or("");
+
+        for line in text.lines() {
+            let line = line.trim_start_matches('\u{feff}').trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with(';') || line.starts_with('[') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            let key = k.trim();
+            let val = v.trim().trim_matches('"');
+
+            if eq_ci(key, "sys_ver") {
+                if let Some(n) = parse_u16(val) {
+                    cfg.sys_ver = (n as u8).clamp(1, 3);
+                }
+            } else if eq_ci(key, "game_id") {
+                cfg.game_id = String::from(val);
+            } else if eq_ci(key, "title") {
+                cfg.title = String::from(val);
+            } else if eq_ci(key, "scenario_file") {
+                cfg.scenario_file = to_upper_ascii(val);
+            } else if eq_ci(key, "default_cg_file") {
+                cfg.default_cg_file = to_upper_ascii(val);
+            } else if eq_ci(key, "y254_platform") {
+                if let Some(n) = parse_u16(val) {
+                    cfg.y254_platform = n;
+                }
+            } else if eq_ci(key, "ayumi_menu_fix") {
+                cfg.ayumi_menu_fix = parse_bool(val);
+            } else if eq_ci(key, "allow_480i") {
+                cfg.allow_480i = parse_bool(val);
+            } else if eq_ci(key, "bup_prefix") {
+                let mut p = to_upper_ascii(val);
+                if p.len() > 7 {
+                    p.truncate(7);
+                }
+                if !p.is_empty() {
+                    cfg.bup_prefix = p;
+                }
+            } else if eq_ci(key, "bgm_track_base") {
+                if let Some(n) = parse_u16(val) {
+                    cfg.bgm_track_base = (n as u8).max(2);
+                }
+            } else if eq_ci(key, "is_yakata3_fd") {
+                cfg.is_yakata3_fd = parse_bool(val);
+            } else if eq_ci(key, "is_ningyo") {
+                cfg.is_ningyo = parse_bool(val);
+            } else if key.len() > 6 && eq_ci(&key[..6], "track_") {
+                if let (Some(song), Some(trk)) = (parse_u16(&key[6..]), parse_u16(val)) {
+                    if (1..=99).contains(&song) && trk <= 99 {
+                        cfg.track_overrides[song as usize] = trk as u8;
+                        cfg.has_track_overrides = true;
+                    }
+                }
+            }
+        }
+
+        cfg
+    }
+}
+
+pub fn eq_ci(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .all(|(x, y)| x.to_ascii_lowercase() == y.to_ascii_lowercase())
+}
+
+pub fn to_upper_ascii(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        out.push(b.to_ascii_uppercase() as char);
+    }
+    out
+}
+
+fn parse_u16(s: &str) -> Option<u16> {
+    if s.is_empty() {
+        return None;
+    }
+    let mut acc: u32 = 0;
+    for b in s.bytes() {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc * 10 + (b - b'0') as u32;
+        if acc > 65535 {
+            return None;
+        }
+    }
+    Some(acc as u16)
+}
+
+fn parse_bool(s: &str) -> bool {
+    eq_ci(s, "true") || eq_ci(s, "yes") || eq_ci(s, "on") || s == "1"
+}

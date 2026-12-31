@@ -1,0 +1,12 @@
+[package]
+name = "alice-saturn"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "alice-saturn"
+path = "src/main.rs"
+
+[dependencies]
+alice-sys3 = { path = "../../crates/alice-sys3" }
+yaul = { path = "/sdk/crates/yaul" }

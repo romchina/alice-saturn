@@ -1,0 +1,51 @@
+# Rust / Saturn build outputs
+target/
+out/
+
+# User-supplied copyrighted game assets & generated bitmap font
+games/*/cd_stage/
+games/*/audio_stage/
+games/*/raw/
+games/*/FONT16.BIN
+
+# Python caches
+tools/__pycache__/
+*.pyc
+
+# Game archives, disc images, binaries, audio, fonts & media
+*.DAT
+*.dat
+*.ALS
+*.als
+*.iso
+*.ISO
+*.bin
+*.BIN
+*.cue
+*.CUE
+*.img
+*.IMG
+*.ccd
+*.sub
+*.wav
+*.WAV
+*.ogg
+*.OGG
+*.pcm
+*.PCM
+*.mp3
+*.exe
+*.elf
+*.o
+*.ttf
+*.ttc
+*.otf
+*.png
+*.PNG
+*.jpg
+*.jpeg
+*.bmp
+
+# OS metadata
+.DS_Store
+Thumbs.db

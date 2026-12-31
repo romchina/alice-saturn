@@ -1,0 +1,195 @@
+//! Streaming AliceSoft DRI `.DAT` archive reader with per-disk pointer-table caching.
+
+use crate::audio;
+use crate::config::to_upper_ascii;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use yaul::fs::cdfs::{self, DirCache, FileEntry};
+
+#[inline(always)]
+fn le16(buf: &[u8], off: usize) -> u16 {
+    u16::from_le_bytes([buf[off], buf[off + 1]])
+}
+
+struct DiskHeader {
+    entry: FileEntry,
+    ptrs: Vec<u16>,
+}
+
+pub struct DriArchive {
+    suffix: String,
+    link_table: Vec<u8>,
+    disks: [Option<DiskHeader>; 26],
+}
+
+impl DriArchive {
+    pub fn empty() -> Self {
+        Self {
+            suffix: String::new(),
+            link_table: Vec::new(),
+            disks: core::array::from_fn(|_| None),
+        }
+    }
+
+    pub fn open(dir: &DirCache, file_name: &str) -> Option<Self> {
+        let upper = to_upper_ascii(file_name);
+        if upper.len() < 2 {
+            return None;
+        }
+        let suffix = String::from(&upper[1..]);
+        let disk_entry = dir.find(&upper)?;
+
+        audio::before_cd_data_read();
+        let res = Self::open_with_entry(disk_entry, suffix, &upper);
+        audio::after_cd_data_read();
+        res
+    }
+
+    fn open_with_entry(entry: FileEntry, suffix: String, upper: &str) -> Option<Self> {
+        let first_disk_hdr = read_disk_header(&entry)?;
+        if first_disk_hdr.ptrs.len() < 2 {
+            return None;
+        }
+        let map_off = (first_disk_hdr.ptrs[0].checked_sub(1)? as u32) * 256;
+        let map_end = (first_disk_hdr.ptrs[1].checked_sub(1)? as u32) * 256;
+        if map_end <= map_off || map_end > entry.size {
+            return None;
+        }
+        let map_len = (map_end - map_off) as usize;
+        let mut link_table = vec![0u8; map_len];
+        let got = cdfs::read_range(&entry, map_off, &mut link_table).ok()?;
+        if got != map_len {
+            return None;
+        }
+
+        let mut disks: [Option<DiskHeader>; 26] = core::array::from_fn(|_| None);
+        let first_byte = upper.as_bytes()[0];
+        let first_idx = if first_byte.is_ascii_uppercase() {
+            (first_byte - b'A') as usize
+        } else {
+            0
+        };
+        disks[first_idx] = Some(first_disk_hdr);
+
+        Some(Self {
+            suffix,
+            link_table,
+            disks,
+        })
+    }
+
+    /// Loads 1-based `page` into `out` (reusing `out`'s allocation) and returns `true` on success.
+    pub fn load_into(&mut self, dir: &DirCache, page: usize, out: &mut Vec<u8>) -> bool {
+        out.clear();
+        if page == 0 || self.link_table.is_empty() {
+            return false;
+        }
+        let map_pos = (page - 1) * 2;
+        if map_pos + 1 >= self.link_table.len() {
+            return false;
+        }
+        let disk_num = self.link_table[map_pos] as usize;
+        let link_idx = self.link_table[map_pos + 1] as usize;
+        if disk_num == 0 || disk_num == 0x1A || disk_num > 26 || link_idx == 0 {
+            return false;
+        }
+        let d_slot = disk_num - 1;
+
+        audio::before_cd_data_read();
+        let ok = self.load_locked(dir, d_slot, link_idx, out);
+        audio::after_cd_data_read();
+        ok
+    }
+
+    fn load_locked(
+        &mut self,
+        dir: &DirCache,
+        d_slot: usize,
+        link_idx: usize,
+        out: &mut Vec<u8>,
+    ) -> bool {
+        if self.disks[d_slot].is_none() {
+            let mut fname = String::with_capacity(1 + self.suffix.len());
+            fname.push((b'A' + (d_slot as u8)) as char);
+            fname.push_str(&self.suffix);
+            let Some(entry) = dir.find(&fname) else {
+                return false;
+            };
+            let Some(hdr) = read_disk_header(&entry) else {
+                return false;
+            };
+            self.disks[d_slot] = Some(hdr);
+        }
+
+        let Some(ref hdr) = self.disks[d_slot] else {
+            return false;
+        };
+        if link_idx + 1 >= hdr.ptrs.len() {
+            return false;
+        }
+        let s_sec = hdr.ptrs[link_idx];
+        let e_sec = hdr.ptrs[link_idx + 1];
+        if s_sec == 0 || e_sec <= s_sec {
+            return false;
+        }
+        let offset = ((s_sec - 1) as u32) * 256;
+        let len = ((e_sec - s_sec) as usize) * 256;
+        if offset as usize + len > hdr.entry.size as usize {
+            return false;
+        }
+
+        out.resize(len, 0);
+        match cdfs::read_range(&hdr.entry, offset, out.as_mut_slice()) {
+            Ok(got) if got == len => true,
+            _ => {
+                out.clear();
+                false
+            }
+        }
+    }
+}
+
+fn read_disk_header(entry: &FileEntry) -> Option<DiskHeader> {
+    if entry.size < 512 {
+        return None;
+    }
+    let mut first = [0u8; 256];
+    if cdfs::read_range(entry, 0, &mut first).ok()? != 256 {
+        return None;
+    }
+    let first_ptr = le16(&first, 0);
+    if first_ptr < 2 || first_ptr > 16 {
+        return None;
+    }
+    let hdr_bytes = ((first_ptr - 1) as usize) * 256;
+    let raw = if hdr_bytes <= 256 {
+        first[..hdr_bytes].to_vec()
+    } else {
+        let mut buf = vec![0u8; hdr_bytes];
+        buf[..256].copy_from_slice(&first);
+        let rest = cdfs::read_range(entry, 256, &mut buf[256..]).ok()?;
+        if rest != hdr_bytes - 256 {
+            return None;
+        }
+        buf
+    };
+
+    let mut ptrs = Vec::with_capacity(hdr_bytes / 2);
+    let mut i = 0usize;
+    while i + 1 < raw.len() {
+        let v = le16(&raw, i);
+        if v == 0 {
+            break;
+        }
+        ptrs.push(v);
+        i += 2;
+    }
+    if ptrs.len() < 2 {
+        return None;
+    }
+    Some(DiskHeader {
+        entry: *entry,
+        ptrs,
+    })
+}
