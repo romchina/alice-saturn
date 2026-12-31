@@ -152,6 +152,29 @@ pub fn ank_to_zenkaku_kuten(b: u8) -> Option<(usize, usize)> {
 }
 
 #[inline]
+pub fn gaiji_index(s1: u8, s2: u8) -> Option<usize> {
+    let sjis = ((s1 as u16) << 8) | (s2 as u16);
+    if (0xEB9F..=0xEBFC).contains(&sjis) {
+        Some((sjis - 0xEB9F) as usize)
+    } else if (0xEC40..=0xEC9E).contains(&sjis) {
+        Some((sjis - 0xEC40 + 94) as usize)
+    } else {
+        None
+    }
+}
+
+/// Maps full-width Shift-JIS ASCII characters back to half-width `0x20..=0x7E`,
+/// matching `ASCII_ZENKAKU_KUTEN` (and `ags_text.cpp::convert_to_hankaku`).
+pub fn sjis_to_hankaku_ascii(s1: u8, s2: u8) -> Option<u8> {
+    let (ku, ten) = sjis_to_kuten(s1, s2)?;
+    let target = (ku as u8, ten as u8);
+    ASCII_ZENKAKU_KUTEN
+        .iter()
+        .position(|&entry| entry == target)
+        .map(|idx| 0x20 + idx as u8)
+}
+
+#[inline]
 pub fn is_sjis_lead(b: u8) -> bool {
     (0x81..=0x9F).contains(&b) || (0xE0..=0xFC).contains(&b)
 }

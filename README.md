@@ -11,9 +11,9 @@
 - **原汁原味 Hi-Res 256 色输出**：VDP2 `1024×512` 8bpp 位图 + **CRAM Mode 2（RGB888）**，默认 `640×448i`（`Y:400` 居中上下黑边 24px），支持 `Y 232,1` 动态切换 `640×480i`。
 - **LWRAM 安全高速刷屏**：双 `640×480` 帧缓冲与 `FONT16.BIN` 驻留 Low WRAM，脏矩形通过 **CPU-DMAC Ch1** 写入 VDP2 VRAM（规避实机 SCU DMA 访问 LWRAM 锁死问题）。
 - **流式 DRI 与 CG 解码**：按需从 CD-ROM 流式读取多盘 `.DAT` 档案（基于 `cdfs::DirCache` + 零分配 `read_range`），内置纯 Rust **PMS8（256 色）/ VSP（16 色）/ GL3** 解码器。
-- **完整日文字库与文本兼容**：`AF16` 点阵格式（`8×16` + `16×16`），完整支持 Shift-JIS、`ank_to_zenkaku_kuten` 单字节压缩平假名/全角转换，以及 `24/32/48/64` 号最近邻缩放。
-- **多音轨 CD-DA 音频**：`audio.rs` 配合红皮书多音轨封盘（Track 01 `MODE1/2352` + Track 02..99 `AUDIO`），在 CD 读盘前后自动保存/恢复播放 FAD。
-- **存档与外设**：支持 Saturn BIOS Backup RAM（`BUP`）存档/全局数据与 SMPC RTC 时间戳，支持手柄与 Saturn Shuttle Mouse。
+- **完整日文字库与文本兼容**：`AF16` 点阵格式（`8×16` + `16×16`），完整支持 Shift-JIS、`GAIJI.DAT` 自定义外字、`ank_to_zenkaku_kuten` 单字节压缩平假名/全角转换、`Y 240` 半角 ASCII 切换、`SysEng` 引号字符串（`'...'` / `"..."` 及 `REV` 标记），以及 `24/32/48/64` 号最近邻缩放。
+- **多音轨 CD-DA 音频**：`audio.rs` 配合红皮书多音轨封盘（Track 01 `MODE1/2352` + Track 02..99 `AUDIO`），支持 `Z 100+x, y` 动态曲目映射与 `use_cd_audio_map` 开关（兼容预渲染 FM 与原版 CD-DA），在 CD 读盘前后自动保存/恢复播放 FAD。
+- **存档与外设**：支持 Saturn BIOS Backup RAM（`BUP`）存档（`ASV4` 格式，含 RPG `V` 变量/字符串栈与窗口状态，向下兼容 `ASV3`）与 SMPC RTC 时间戳，支持手柄与 Saturn Shuttle Mouse。
 - **轻量数据驱动**：所有游戏差异通过光盘根目录 `ALICE.CFG` 配置；`ayumi-live-256` 示例编译后 HWRAM 占用约 **93.2 KiB**（`text=93616, data=932, bss=900`）。
 
 ## 目录结构
@@ -33,6 +33,8 @@ crates/alice-sys3/            # 通用 AliceSoft System 1-3 引擎库（#![no_st
   src/save.rs                 # BIOS BUP 存档与 RTC
 apps/alice-saturn/            # 可执行入口（saturn_main + panic 红屏诊断）
 games/ayumi-live-256/         # 示例游戏配置（仅含 ALICE.CFG 与说明文档）
+games/rance41/                # 兰斯 4.1 示例配置（日版 / 英文 2.0，仅配置与文档）
+games/rance42/                # 兰斯 4.2 示例配置（日版 / 英文 2.0，仅配置与文档）
 tools/gen_font16.py           # 通用 Shift-JIS 8x16/16x16 点阵字库生成器（AF16）
 tools/pack_alice_game.py      # 通用光盘资源暂存与音轨打包脚本
 tools/amus2wav.cpp            # 可选宿主机 FM BGM 转 WAV 包装器（需自行提供 ymfm/mako 源码编译）
@@ -41,8 +43,8 @@ build.ps1 / build.sh          # 跨平台 Docker 构建与 BIN/CUE 打包脚本
 
 ## 兼容性范围
 
-- **开箱即用 / 只需配置 `ALICE.CFG`**：标准 AliceSoft System 3.0 ADV / 视觉小说作品（例如 *あゆみちゃん物語* CD/256色实写版 等）。
-- **需少量特化补丁**：System 1 / System 2 脚本差异、`AG00.DAT` 动词/名词表、带 PMS 调色板保留区（*Rance 4/4.1/4.2*、*夢幻泡影* 等）、专属覆盖指令（*闘神都市II*、*学園KING*）或短语音 PCM（需接入 `yaul::scsp`）作品。
+- **开箱即用 / 只需配置 `ALICE.CFG`**：标准 AliceSoft System 3.0 ADV / RPG 作品（例如 *あゆみちゃん物語* CD/256色实写版、*ランス 4.1* / *ランス 4.2* 日版及英文 2.0 `SysEng` 版等，均已内置 `AG00.DAT` 动词/名词表、`GAIJI.DAT` 外字、PMS 调色板保留区与 `U 28->12` 透明色重映射）。
+- **需少量特化补丁**：System 1 / System 2 脚本差异、专属覆盖指令（*闘神都市II*、*学園KING*）或短语音 PCM（需接入 `yaul::scsp`）作品。
 - **不适用**：AliceSoft System 3.5 / 3.9 / System 4.x（`.ALD`/`.AIN` 虚拟机架构不同）。
 
 ## 快速开始
@@ -91,15 +93,21 @@ Linux / macOS：
    title = My Alice Game
    scenario_file = ADISK.DAT
    default_cg_file = ACG.DAT
+   verb_obj_file = AG00.DAT    # 可选动词/名词表（Rance 4.1/4.2 等）
    y254_platform = 3           # 0=PC-98, 3=FM-TOWNS（按脚本分支需求）
+   pms_preserve_banks = 0      # 0=全部应用, 1=保留 0/15（Rance 4.1/4.2/走り女2）, 2=U 命令保留 0..1/14..15（夢幻泡影）
+   u_transp_28_to_12 = false   # Rance 4.1/4.2 设为 true（U 透明色 28 -> 12）
+   english = false             # SysEng 英文补丁版设为 true（返回菜单显示 Back）
    ayumi_menu_fix = false      # 仅 Ayumi CD/Live 开启
    allow_480i = true           # 允许 Y 232,1 动态切换 640x480i
    bup_prefix = MYGAME         # Saturn BUP 存档名前缀（最多 7 个大写字母/数字）
    bgm_track_base = 2          # 首个 BGM 音轨号（>= 2）
+   cdda_track_base = 2         # Z 100+x,1 对应的物理 CD-DA 音轨号（>= 2）
+   use_cd_audio_map = true     # true=启用 CD-DA Z 101..199 映射；false=预渲染 FM 1:1 顺序播放
    # 可选：显式指定第 N 首曲目对应的音轨号
    # track_1 = 2
    ```
-2. 使用 `tools/gen_font16.py` 与 `tools/pack_alice_game.py`（注意 ISO-9660 Level 1 文件名须为大写 8.3）打包至 `games/<game-id>/cd_stage/` 与 `audio_stage/`。
+2. 使用 `tools/gen_font16.py` 与 `tools/pack_alice_game.py`（支持 `--amus2wav`、`--pre-rendered-bgm-dir` 或 `--playlist playlist.txt`；注意 ISO-9660 Level 1 文件名须为大写 8.3）打包至 `games/<game-id>/cd_stage/` 与 `audio_stage/`。
 3. 如需把 `AMUS.DAT` 预渲染为 CD-DA WAV，可结合外部合法获取的 `AliceHub`/`system3-sdl2` 的 `makofm.cpp`、`mako_ymfm.cpp` 与 `ymfm` 源码编译 `tools/amus2wav.cpp`，再传给 `--amus2wav`；也可直接用 `--pre-rendered-bgm-dir` 导入现成 WAV。
 4. 运行 `.\build.ps1 -Game <game-id>` 或 `./build.sh --game <game-id>` 生成可启动 `.bin`/`.cue`。
 

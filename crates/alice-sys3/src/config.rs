@@ -14,9 +14,18 @@ pub struct GameConfig {
     pub allow_480i: bool,
     pub bup_prefix: String,
     pub bgm_track_base: u8,
+    pub cdda_track_base: u8,
+    pub use_cd_audio_map: bool,
     /// Optional explicit music-page -> CD-DA track mapping (1-based music page index `1..=99`).
     pub track_overrides: [u8; 100],
     pub has_track_overrides: bool,
+    pub verb_obj_file: String,
+    /// PMS8 palette bank preservation mode:
+    /// `0` = all banks (`0..16`), `1` = preserve banks 0 and 15 (Rance 4.1/4.2/Hashirionna 2),
+    /// `2` = preserve banks 0..=1 and 14..=15 when `transparent >= 0` (`U` command, Mugen Houyou).
+    pub pms_preserve_banks: u8,
+    pub u_transp_28_to_12: bool,
+    pub english: bool,
     pub is_yakata3_fd: bool,
     pub is_ningyo: bool,
 }
@@ -34,8 +43,14 @@ impl GameConfig {
             allow_480i: true,
             bup_prefix: String::from("ALICE"),
             bgm_track_base: 2,
+            cdda_track_base: 2,
+            use_cd_audio_map: true,
             track_overrides: [0; 100],
             has_track_overrides: false,
+            verb_obj_file: String::from("AG00.DAT"),
+            pms_preserve_banks: 0,
+            u_transp_28_to_12: false,
+            english: false,
             is_yakata3_fd: false,
             is_ningyo: false,
         }
@@ -88,6 +103,22 @@ impl GameConfig {
                 if let Some(n) = parse_u16(val) {
                     cfg.bgm_track_base = (n as u8).max(2);
                 }
+            } else if eq_ci(key, "cdda_track_base") {
+                if let Some(n) = parse_u16(val) {
+                    cfg.cdda_track_base = (n as u8).max(2);
+                }
+            } else if eq_ci(key, "use_cd_audio_map") {
+                cfg.use_cd_audio_map = parse_bool(val);
+            } else if eq_ci(key, "verb_obj_file") {
+                cfg.verb_obj_file = to_upper_ascii(val);
+            } else if eq_ci(key, "pms_preserve_banks") {
+                if let Some(n) = parse_u16(val) {
+                    cfg.pms_preserve_banks = (n as u8).min(2);
+                }
+            } else if eq_ci(key, "u_transp_28_to_12") {
+                cfg.u_transp_28_to_12 = parse_bool(val);
+            } else if eq_ci(key, "english") {
+                cfg.english = parse_bool(val);
             } else if eq_ci(key, "is_yakata3_fd") {
                 cfg.is_yakata3_fd = parse_bool(val);
             } else if eq_ci(key, "is_ningyo") {

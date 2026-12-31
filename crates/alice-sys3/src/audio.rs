@@ -11,7 +11,10 @@ use yaul::cd::{self, PlayRepeat, Toc, CD_STATUS_PAUSE, CD_STATUS_PLAY, CD_STATUS
 struct AudioState {
     toc: Option<Toc>,
     bgm_track_base: u8,
-    cd_track_map: [u8; 100],
+    cdda_track_base: u8,
+    use_cd_audio_map: bool,
+    cfg_track_map: [u8; 100],
+    script_track_map: [u8; 100],
     current_music: u16,
     current_track: u8,
     loop_enabled: bool,
@@ -25,7 +28,10 @@ struct AudioState {
 static mut STATE: AudioState = AudioState {
     toc: None,
     bgm_track_base: 2,
-    cd_track_map: [0; 100],
+    cdda_track_base: 2,
+    use_cd_audio_map: true,
+    cfg_track_map: [0; 100],
+    script_track_map: [0; 100],
     current_music: 0,
     current_track: 0,
     loop_enabled: true,
@@ -42,7 +48,10 @@ pub fn init(cfg: &GameConfig) {
         let st = &mut *(&raw mut STATE);
         st.toc = toc;
         st.bgm_track_base = cfg.bgm_track_base;
-        st.cd_track_map = cfg.track_overrides;
+        st.cdda_track_base = cfg.cdda_track_base;
+        st.use_cd_audio_map = cfg.use_cd_audio_map;
+        st.cfg_track_map = cfg.track_overrides;
+        st.script_track_map = [0; 100];
         st.current_music = 0;
         st.current_track = 0;
         st.loop_enabled = true;
@@ -54,11 +63,18 @@ pub fn init(cfg: &GameConfig) {
     }
 }
 
-pub fn set_cd_track(song_index: usize, track: u8) {
+pub fn set_cd_track(song_index: usize, audio_track: u8) {
     if (1..=99).contains(&song_index) {
         unsafe {
             let st = &mut *(&raw mut STATE);
-            st.cd_track_map[song_index] = track;
+            if !st.use_cd_audio_map {
+                return;
+            }
+            if audio_track == 0 {
+                st.script_track_map[song_index] = 0;
+            } else {
+                st.script_track_map[song_index] = st.cdda_track_base.saturating_add(audio_track - 1);
+            }
         }
     }
 }
@@ -72,10 +88,7 @@ pub fn set_next_loop(enabled: bool) {
 pub fn is_cd_available() -> bool {
     unsafe {
         let st = &*(&raw const STATE);
-        match st.toc {
-            Some(ref t) => t.last_track >= 2,
-            None => false,
-        }
+        st.use_cd_audio_map && st.toc.as_ref().map_or(false, |t| t.last_track >= 2)
     }
 }
 
@@ -96,15 +109,20 @@ fn resolve_track(st: &AudioState, page: u16) -> u8 {
     if page == 0 || page > 99 {
         return 0;
     }
-    let mapped = st.cd_track_map[page as usize];
-    if mapped >= 2 {
+    let Some(ref toc) = st.toc else {
+        return 0;
+    };
+    let mapped = st.cfg_track_map[page as usize];
+    if mapped >= 2 && mapped <= toc.last_track {
         return mapped;
     }
+    let scripted = st.script_track_map[page as usize];
+    if scripted >= 2 && scripted <= toc.last_track {
+        return scripted;
+    }
     let candidate = st.bgm_track_base.saturating_add((page - 1) as u8);
-    if let Some(ref toc) = st.toc {
-        if candidate >= 2 && candidate <= toc.last_track {
-            return candidate;
-        }
+    if candidate >= 2 && candidate <= toc.last_track {
+        return candidate;
     }
     0
 }

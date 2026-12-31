@@ -28,6 +28,12 @@ def main() -> None:
     ap.add_argument("--amus2wav", type=Path, default=None, help="Optional path to compiled amus2wav executable.")
     ap.add_argument("--pre-rendered-bgm-dir", type=Path, default=None, help="Optional directory of pre-rendered WAV BGM tracks.")
     ap.add_argument("--bgm-track-base", type=int, default=2, help="First CD-DA track number (default: 2).")
+    ap.add_argument(
+        "--playlist",
+        type=Path,
+        default=None,
+        help="Optional system3-sdl2 playlist.txt; converts listed tracks (skipping line 0 data track) and skips AMUS.DAT rendering.",
+    )
     ap.add_argument("--extra-audio-ogg", nargs="*", type=Path, default=[], help="Extra original CD-DA OGG/WAV tracks.")
     args = ap.parse_args()
 
@@ -57,9 +63,37 @@ def main() -> None:
             copy_if_8_3(f, args.cd_out)
     print(f"Staged {dat_count} .DAT files + ALICE.CFG + FONT16.BIN -> {args.cd_out}")
 
-    # 3. Stage BGM WAV tracks: either pre-rendered directory or AMUS.DAT via amus2wav
+    # 3. Stage BGM WAV tracks: playlist.txt CD-DA tracks, pre-rendered dir, or AMUS.DAT via amus2wav
     next_track = args.bgm_track_base
-    if args.pre_rendered_bgm_dir and args.pre_rendered_bgm_dir.is_dir():
+    if args.playlist and args.playlist.is_file():
+        lines = args.playlist.read_text(encoding="utf-8", errors="ignore").splitlines()
+        playlist_tracks = []
+        # Skip line 0 (Track 1 data track placeholder in system3-sdl2 playlist.txt).
+        for raw_line in lines[1:]:
+            entry = raw_line.strip()
+            if not entry or entry.startswith("#"):
+                continue
+            cand = Path(entry.replace("\\", "/"))
+            if not cand.is_absolute():
+                rel_to_playlist = args.playlist.parent / cand
+                cand = rel_to_playlist if rel_to_playlist.is_file() else (args.game_dir / cand)
+            if not cand.is_file():
+                raise FileNotFoundError(f"Playlist audio file not found: {cand} (from entry {entry!r})")
+            playlist_tracks.append(cand)
+        for i, src_audio in enumerate(playlist_tracks, start=1):
+            out_wav = args.audio_out / f"{next_track:02d}_cdda{i:02d}.wav"
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-i", str(src_audio),
+                    "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
+                    str(out_wav),
+                ],
+                check=True,
+            )
+            print(f"Converted playlist track {src_audio.name} -> {out_wav.name} ({out_wav.stat().st_size:,} bytes)")
+            next_track += 1
+    elif args.pre_rendered_bgm_dir and args.pre_rendered_bgm_dir.is_dir():
         wavs = sorted(args.pre_rendered_bgm_dir.glob("*.wav"))
         for wav in wavs:
             dst = args.audio_out / f"{next_track:02d}_bgm{next_track - args.bgm_track_base + 1:02d}.wav"

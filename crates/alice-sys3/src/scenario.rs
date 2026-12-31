@@ -93,8 +93,44 @@ impl Scenario {
         if self.addr < 2 || self.addr >= self.data.len() {
             return None;
         }
+        // Skip SysEng's "new style" marker on page 0.
+        if self.page == 0
+            && self.addr == 2
+            && self.data.len() >= 5
+            && &self.data[2..5] == b"REV"
+        {
+            self.addr = 5;
+        }
         self.cmd_addr = self.addr;
         Some(self.getd())
+    }
+
+    pub fn get_syseng_string(&mut self, terminator: u8) -> Vec<u8> {
+        let mut out = Vec::new();
+        while !self.eof() {
+            let mut c = self.getd();
+            if c == terminator {
+                break;
+            }
+            if c == b'\\' && !self.eof() {
+                c = self.getd();
+            }
+            out.push(c);
+            if crate::font::is_sjis_lead(c) && !self.eof() {
+                let trail = self.getd();
+                if crate::font::is_sjis_trail(trail) {
+                    out.push(trail);
+                } else {
+                    self.ungetd();
+                }
+            }
+        }
+        out
+    }
+
+    #[inline]
+    pub fn clear_call_stack(&mut self) {
+        self.call_stack.clear();
     }
 
     #[inline]

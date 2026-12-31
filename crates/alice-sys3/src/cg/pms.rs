@@ -16,6 +16,7 @@ pub fn decode_pms(
     screen_palette: &mut [[u8; 3]; 256],
     get_palette: bool,
     set_palette: bool,
+    preserve_banks: u8,
 ) -> Option<CgRect> {
     if data.len() < 0x320 {
         return None;
@@ -28,10 +29,16 @@ pub fn decode_pms(
     let height = (ey - sy + 1).max(0) as usize;
     let mask = le16(data, 0x0A);
 
+    let (bank_start, bank_end) = match preserve_banks {
+        1 => (1usize, 15usize),
+        2 if transparent >= 0 => (2usize, 14usize),
+        _ => (0usize, 16usize),
+    };
+
     if get_palette {
         let mut p = 0x20usize;
         for bank in 0..16usize {
-            let apply = (mask & (1u16 << bank)) == 0;
+            let apply = (bank_start..bank_end).contains(&bank) && (mask & (1u16 << bank)) == 0;
             for j in 0..16usize {
                 let r = data[p];
                 let g = data[p + 1];
@@ -45,7 +52,7 @@ pub fn decode_pms(
     }
 
     if set_palette {
-        for bank in 0..16usize {
+        for bank in bank_start..bank_end {
             if (mask & (1u16 << bank)) == 0 {
                 let start = bank * 16;
                 screen_palette[start..start + 16].copy_from_slice(&program_palette[start..start + 16]);

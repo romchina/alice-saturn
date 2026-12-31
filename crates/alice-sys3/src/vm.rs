@@ -8,7 +8,7 @@ use crate::input::{self, InputState, KEY_CANCEL, KEY_CONFIRM, KEY_DOWN, KEY_LEFT
 use crate::save::{SaveData, SaveManager};
 use crate::scenario::Scenario;
 use alloc::vec::Vec;
-use yaul::fs::cdfs::DirCache;
+use yaul::fs::cdfs::{self, DirCache};
 use yaul::{smpc, vdp};
 
 const MAX_VAR: usize = 512;
@@ -61,6 +61,7 @@ impl Vm {
         let sco = Scenario::open(&dir, &cfg.scenario_file)?;
         let ags = Ags::new(&dir, &cfg, font)?;
         let save = SaveManager::new(&cfg.bup_prefix);
+        let (caption_verb, caption_obj) = load_verb_obj(&dir, &cfg.verb_obj_file);
 
         Some(Self {
             dir,
@@ -73,8 +74,8 @@ impl Vm {
             tvars: core::array::from_fn(|_| Vec::new()),
             var_stack: [[0; 20]; 30],
             tvar_stack: core::array::from_fn(|_| core::array::from_fn(|_| Vec::new())),
-            caption_verb: core::array::from_fn(|_| Vec::new()),
-            caption_obj: core::array::from_fn(|_| Vec::new()),
+            caption_verb,
+            caption_obj,
             tvar_index: 1,
             menu_items: Vec::with_capacity(16),
             verb_obj: false,
@@ -162,6 +163,7 @@ impl Vm {
             b'X' => self.cmd_x(),
             b'Y' => self.cmd_y(),
             b'Z' => self.cmd_z(),
+            b'\'' | b'"' => self.cmd_message(cmd),
             _ if is_message(cmd) => self.cmd_message(cmd),
             _ => {}
         }
@@ -307,8 +309,12 @@ impl Vm {
                 count += 1;
             }
         }
-        // Shift-JIS for "戻る" (0x96 0xDF 0x82 0xE9)
-        self.ags.draw_text(&[0x96, 0xDF, 0x82, 0xE9]);
+        if self.cfg.english {
+            self.ags.draw_text(b"Back");
+        } else {
+            // Shift-JIS for "戻る" (0x96 0xDF 0x82 0xE9)
+            self.ags.draw_text(&[0x96, 0xDF, 0x82, 0xE9]);
+        }
         self.ags.menu.newline();
         ids[count] = 0;
         count += 1;
@@ -609,6 +615,8 @@ impl Vm {
             if let Some(sd) = self.save.load_slot(index as u8) {
                 self.vars = sd.vars;
                 self.tvars = sd.tvars;
+                self.var_stack = sd.var_stack;
+                self.tvar_stack = sd.tvar_stack;
                 self.ags.set_all_palette(sd.palette);
                 self.ags.set_screen_height(sd.screen_height as usize);
                 self.text_window = (sd.text_window as usize).clamp(1, 10);
@@ -619,28 +627,59 @@ impl Vm {
                 self.ags.menu.font_color = sd.menu_font_color;
                 self.ags.menu.frame_color = sd.menu_frame_color;
                 self.ags.menu.back_color = sd.menu_back_color;
+                if sd.text_font_size != 0 {
+                    self.ags.text.font_size = (sd.text_font_size as i32).max(16);
+                    self.ags.menu.font_size = (sd.menu_font_size as i32).max(16);
+                    self.ags.palette_bank = sd.palette_bank as i32;
+                    for i in 0..10 {
+                        let tw = sd.text_w[i];
+                        self.ags.text_w[i].reset(
+                            tw.0 as i32,
+                            tw.1 as i32,
+                            tw.2 as i32,
+                            tw.3 as i32,
+                            (tw.4 & 1) != 0,
+                            (tw.4 & 2) != 0,
+                        );
+                        let mw = sd.menu_w[i];
+                        self.ags.menu_w[i].reset(
+                            mw.0 as i32,
+                            mw.1 as i32,
+                            mw.2 as i32,
+                            mw.3 as i32,
+                            (mw.4 & 1) != 0,
+                            (mw.4 & 2) != 0,
+                        );
+                    }
+                }
+                self.sco.clear_call_stack();
                 let _ = self.sco.page_jump(&self.dir, sd.page as usize, sd.addr as usize);
                 audio::play_music(sd.music);
                 self.vars[0] = 0;
             }
         } else if (101..=126).contains(&index) {
-            self.vars[0] = if self.save.slot_exists((index - 100) as u8).is_some() {
-                0
-            } else {
-                255
-            };
+            self.vars[0] = self.save.slot_rnd((index - 100) as u8).unwrap_or(255);
         }
     }
 
     fn cmd_m(&mut self) {
-        let mut s = Vec::new();
-        loop {
-            let d = self.sco.getd();
-            if d == b':' {
-                break;
+        let mut d = self.sco.getd();
+        let s = if d == b'\'' || d == b'"' {
+            self.sco.get_syseng_string(d)
+        } else {
+            let mut raw = Vec::new();
+            loop {
+                if d == b':' {
+                    break;
+                }
+                raw.push(d);
+                if self.sco.eof() {
+                    break;
+                }
+                d = self.sco.getd();
             }
-            s.push(d);
-        }
+            raw
+        };
         let ti = self.tvar_index as usize;
         if (1..=10).contains(&ti) {
             self.tvars[ti - 1] = s;
@@ -692,12 +731,22 @@ impl Vm {
             u_vars.copy_from_slice(&self.vars[21..41]);
             let _ = self.save.save_global(&u_vars, &self.tvars, rtc);
         } else if (1..=26).contains(&index) {
+            let text_w = core::array::from_fn(|i| {
+                let w = &self.ags.text_w[i];
+                (w.sx as i16, w.sy as i16, w.ex as i16, w.ey as i16, (w.frame as u8) | ((w.save as u8) << 1))
+            });
+            let menu_w = core::array::from_fn(|i| {
+                let w = &self.ags.menu_w[i];
+                (w.sx as i16, w.sy as i16, w.ex as i16, w.ey as i16, (w.frame as u8) | ((w.save as u8) << 1))
+            });
             let sd = SaveData {
                 page: self.sco.page() as u16,
                 addr: self.sco.current_addr() as u16,
                 music: audio::current_music(),
                 vars: self.vars,
                 tvars: self.tvars.clone(),
+                var_stack: self.var_stack,
+                tvar_stack: self.tvar_stack.clone(),
                 palette: self.ags.screen_palette,
                 screen_height: self.ags.screen_height as u16,
                 text_window: self.text_window as u8,
@@ -708,6 +757,11 @@ impl Vm {
                 menu_font_color: self.ags.menu.font_color,
                 menu_frame_color: self.ags.menu.frame_color,
                 menu_back_color: self.ags.menu.back_color,
+                text_font_size: self.ags.text.font_size.max(16) as u16,
+                menu_font_size: self.ags.menu.font_size.max(16) as u16,
+                palette_bank: self.ags.palette_bank as i16,
+                text_w,
+                menu_w,
             };
             let ok = self.save.save_slot(index as u8, &sd, rtc);
             self.vars[0] = if ok { 1 } else { 0 };
@@ -738,7 +792,10 @@ impl Vm {
 
     fn cmd_u(&mut self) {
         let page = self.cali();
-        let transparent = self.cali() as i32;
+        let mut transparent = self.cali() as i32;
+        if self.cfg.u_transp_28_to_12 && transparent == 28 {
+            transparent = 12;
+        }
         self.ags.load_cg(&self.dir, page, transparent);
         self.ags.present();
     }
@@ -999,31 +1056,36 @@ impl Vm {
     }
 
     fn cmd_message(&mut self, first: u8) {
-        let mut buf = Vec::with_capacity(64);
-        let mut c = first;
-        while is_message(c) {
-            if font::is_sjis_lead(c) && !self.sco.eof() {
-                let trail = self.sco.getd();
-                if font::is_sjis_trail(trail) {
-                    buf.push(c);
-                    buf.push(trail);
+        let buf = if first == b'\'' || first == b'"' {
+            self.sco.get_syseng_string(first)
+        } else {
+            let mut raw = Vec::with_capacity(64);
+            let mut c = first;
+            while is_message(c) {
+                if font::is_sjis_lead(c) && !self.sco.eof() {
+                    let trail = self.sco.getd();
+                    if font::is_sjis_trail(trail) {
+                        raw.push(c);
+                        raw.push(trail);
+                    } else {
+                        self.sco.ungetd();
+                        raw.push(c);
+                    }
                 } else {
-                    self.sco.ungetd();
-                    buf.push(c);
+                    raw.push(c);
                 }
-            } else {
-                buf.push(c);
+                if self.sco.eof() {
+                    break;
+                }
+                let next = self.sco.getd();
+                if !is_message(next) {
+                    self.sco.ungetd();
+                    break;
+                }
+                c = next;
             }
-            if self.sco.eof() {
-                break;
-            }
-            let next = self.sco.getd();
-            if !is_message(next) {
-                self.sco.ungetd();
-                break;
-            }
-            c = next;
-        }
+            raw
+        };
         self.ags.draw_text(&buf);
         if !self.ags.draw_menu {
             self.ags.present();
@@ -1127,6 +1189,89 @@ impl Vm {
         self.rng_seed = s;
         ((((range as u32) * (s & 0xFFFF)) >> 16) as u16) + 1
     }
+}
+
+fn load_verb_obj(dir: &DirCache, file_name: &str) -> ([Vec<u8>; MAX_VERB], [Vec<u8>; MAX_OBJ]) {
+    let mut verbs: [Vec<u8>; MAX_VERB] = core::array::from_fn(|_| Vec::new());
+    let mut objs: [Vec<u8>; MAX_OBJ] = core::array::from_fn(|_| Vec::new());
+    let Some(entry) = dir.find(file_name) else {
+        return (verbs, objs);
+    };
+    let size = entry.size as usize;
+    if size == 0 || size > 64 * 1024 {
+        return (verbs, objs);
+    }
+    let mut raw = Vec::new();
+    if raw.try_reserve_exact(size).is_err() {
+        return (verbs, objs);
+    }
+    raw.resize(size, 0);
+    audio::before_cd_data_read();
+    let got = cdfs::read_range(&entry, 0, &mut raw).ok();
+    audio::after_cd_data_read();
+    if got != Some(size) {
+        return (verbs, objs);
+    }
+    let data = if raw.len() >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
+        &raw[3..]
+    } else {
+        &raw[..]
+    };
+    let mut lines = data
+        .split(|&b| b == b'\n')
+        .map(|l| l.strip_suffix(b"\r").unwrap_or(l));
+    let Some(header) = lines.next() else {
+        return (verbs, objs);
+    };
+    let mut nums = [0usize; 4];
+    let mut count = 0usize;
+    for part in header.split(|&b| b == b',') {
+        if count >= 4 {
+            break;
+        }
+        let mut v = 0usize;
+        let mut has_digit = false;
+        for &b in part {
+            if b.is_ascii_digit() {
+                v = v.saturating_mul(10).saturating_add((b - b'0') as usize);
+                has_digit = true;
+            } else if b == b' ' || b == b'\t' {
+                if has_digit {
+                    break;
+                }
+            } else {
+                has_digit = false;
+                break;
+            }
+        }
+        if !has_digit {
+            return (verbs, objs);
+        }
+        nums[count] = v;
+        count += 1;
+    }
+    if count != 4 {
+        return (verbs, objs);
+    }
+    let d1 = nums[1];
+    let d2 = nums[2];
+    for i in 0..d1 {
+        let Some(line) = lines.next() else {
+            break;
+        };
+        if i < MAX_VERB {
+            verbs[i].extend_from_slice(line);
+        }
+    }
+    for i in 0..d2 {
+        let Some(line) = lines.next() else {
+            break;
+        };
+        if i < MAX_OBJ {
+            objs[i].extend_from_slice(line);
+        }
+    }
+    (verbs, objs)
 }
 
 fn map_font_size(param: u16) -> i32 {

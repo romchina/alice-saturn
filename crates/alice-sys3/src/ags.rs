@@ -3,12 +3,14 @@
 //! Front and back 640x480 indexed framebuffers live in LWRAM and flush dirty regions
 //! into VDP2's 1024x512 8bpp bitmap VRAM via CPU-DMAC Ch1 inside VBlank.
 
+use crate::audio;
 use crate::cg::{gl3, pms, vsp, CgRect};
 use crate::config::GameConfig;
 use crate::dri::DriArchive;
 use crate::font::{self, BitmapFont};
+use alloc::boxed::Box;
 use alloc::vec::Vec;
-use yaul::fs::cdfs::DirCache;
+use yaul::fs::cdfs::{self, DirCache};
 use yaul::mm::lwram::LwramBuf;
 use yaul::vdp2::{self, ColorOffsetReg, Plane, Resolution};
 use yaul::vdp;
@@ -172,6 +174,8 @@ pub struct Ags {
     pub allow_480i: bool,
     pub y_offset: usize,
     pub scroll: i32,
+    last_scroll: i32,
+    gaiji: Option<Box<[[u8; 32]; 188]>>,
 
     pub program_palette: [[u8; 3]; 256],
     pub screen_palette: [[u8; 3]; 256],
@@ -200,6 +204,7 @@ pub struct Ags {
     pub boxes: [BoxDef; 20],
 
     pub sys_ver: u8,
+    pub pms_preserve_banks: u8,
     pub is_ningyo: bool,
     fade_level: i16,
     fade_white: bool,
@@ -210,6 +215,7 @@ impl Ags {
         let front = LwramBuf::new_zeroed(FB_SIZE)?;
         let back = LwramBuf::new_zeroed(FB_SIZE)?;
         let cg_archive = DriArchive::open(dir, &cfg.default_cg_file).unwrap_or_else(DriArchive::empty);
+        let gaiji = load_gaiji(dir);
 
         let mut pal = [[0u8; 3]; 256];
         init_default_palette(&mut pal, cfg.sys_ver);
@@ -228,6 +234,8 @@ impl Ags {
             allow_480i: cfg.allow_480i,
             y_offset: 24,
             scroll: 0,
+            last_scroll: 0,
+            gaiji,
             program_palette: pal,
             screen_palette: pal,
             palette_dirty: true,
@@ -252,6 +260,7 @@ impl Ags {
             menu_w: core::array::from_fn(|_| Window::empty()),
             boxes: [BoxDef::default(); 20],
             sys_ver: cfg.sys_ver,
+            pms_preserve_banks: cfg.pms_preserve_banks,
             is_ningyo: cfg.is_ningyo,
             fade_level: 0,
             fade_white: false,
@@ -451,6 +460,7 @@ impl Ags {
                         &mut self.screen_palette,
                         get_pal,
                         set_pal,
+                        self.pms_preserve_banks,
                     )
                 }
             }
@@ -720,6 +730,42 @@ impl Ags {
             if i + 1 < bytes.len() && font::is_sjis_lead(b0) && font::is_sjis_trail(bytes[i + 1]) {
                 let b1 = bytes[i + 1];
                 i += 2;
+                if let Some(gi) = font::gaiji_index(b0, b1) {
+                    if let Some(ref table) = self.gaiji {
+                        let bmp = &table[gi];
+                        if bmp.iter().any(|&v| v != 0) {
+                            blit_glyph_16(
+                                self.front.as_mut_slice(),
+                                SCREEN_W,
+                                MAX_SCREEN_H,
+                                cur_x,
+                                cur_y,
+                                bmp,
+                                size,
+                                color,
+                            );
+                            cur_x += size;
+                            continue;
+                        }
+                    }
+                }
+                if self.draw_hankaku {
+                    if let Some(ascii) = font::sjis_to_hankaku_ascii(b0, b1) {
+                        let glyph = self.font.glyph_half(ascii);
+                        blit_glyph_8(
+                            self.front.as_mut_slice(),
+                            SCREEN_W,
+                            MAX_SCREEN_H,
+                            cur_x,
+                            cur_y,
+                            glyph,
+                            size,
+                            color,
+                        );
+                        cur_x += (size / 2).max(1);
+                        continue;
+                    }
+                }
                 if let Some(glyph) = self.font.glyph_sjis(b0, b1) {
                     blit_glyph_16(
                         self.front.as_mut_slice(),
@@ -788,6 +834,24 @@ impl Ags {
             if i + 1 < bytes.len() && font::is_sjis_lead(b0) && font::is_sjis_trail(bytes[i + 1]) {
                 let b1 = bytes[i + 1];
                 i += 2;
+                if let Some(gi) = font::gaiji_index(b0, b1) {
+                    if let Some(ref table) = self.gaiji {
+                        let bmp = &table[gi];
+                        if bmp.iter().any(|&v| v != 0) {
+                            blit_glyph_16(&mut self.menu_buf, bw, bh, cur_x, cur_y, bmp, size, color);
+                            cur_x += size;
+                            continue;
+                        }
+                    }
+                }
+                if self.draw_hankaku {
+                    if let Some(ascii) = font::sjis_to_hankaku_ascii(b0, b1) {
+                        let glyph = self.font.glyph_half(ascii);
+                        blit_glyph_8(&mut self.menu_buf, bw, bh, cur_x, cur_y, glyph, size, color);
+                        cur_x += (size / 2).max(1);
+                        continue;
+                    }
+                }
                 if let Some(glyph) = self.font.glyph_sjis(b0, b1) {
                     blit_glyph_16(&mut self.menu_buf, bw, bh, cur_x, cur_y, glyph, size, color);
                 }
@@ -1040,10 +1104,15 @@ impl Ags {
 
     /// Flushes dirty screen regions and palette updates to VDP2 at VBlank.
     pub fn present(&mut self) {
-        if self.dirty.is_none() && !self.palette_dirty {
+        if self.dirty.is_none() && !self.palette_dirty && self.scroll == self.last_scroll {
             return;
         }
         vdp::sync(None);
+
+        if self.scroll != self.last_scroll {
+            vdp2::set_nbg0_scroll(0, self.scroll.rem_euclid(512) as u16);
+            self.last_scroll = self.scroll;
+        }
 
         if self.palette_dirty {
             vdp2::cram_write_palette_rgb888(0, &self.screen_palette);
@@ -1062,6 +1131,41 @@ impl Ags {
             }
         }
     }
+}
+
+fn load_gaiji(dir: &DirCache) -> Option<Box<[[u8; 32]; 188]>> {
+    let entry = dir.find("GAIJI.DAT")?;
+    let size = entry.size as usize;
+    if size < 34 || size > 64 * 1024 {
+        return None;
+    }
+    let mut raw = Vec::new();
+    if raw.try_reserve_exact(size).is_err() {
+        return None;
+    }
+    raw.resize(size, 0);
+    audio::before_cd_data_read();
+    let got = cdfs::read_range(&entry, 0, &mut raw).ok();
+    audio::after_cd_data_read();
+    if got != Some(size) {
+        return None;
+    }
+    let mut vec_table = Vec::new();
+    if vec_table.try_reserve_exact(188).is_err() {
+        return None;
+    }
+    vec_table.resize(188, [0u8; 32]);
+    let mut p = 0usize;
+    while p + 34 <= size {
+        let cell = raw[p];
+        let row = raw[p + 1];
+        if (0x76..=0x77).contains(&row) && (0x21..=0x7E).contains(&cell) {
+            let idx = ((row - 0x76) as usize) * 94 + ((cell - 0x21) as usize);
+            vec_table[idx].copy_from_slice(&raw[p + 2..p + 34]);
+        }
+        p += 34;
+    }
+    vec_table.into_boxed_slice().try_into().ok()
 }
 
 fn init_default_palette(pal: &mut [[u8; 3]; 256], sys_ver: u8) {
