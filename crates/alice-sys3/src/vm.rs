@@ -58,8 +58,13 @@ pub struct Vm {
 
 impl Vm {
     pub fn new(dir: DirCache, cfg: GameConfig, font: BitmapFont) -> Option<Self> {
-        let sco = Scenario::open(&dir, &cfg.scenario_file)?;
-        let ags = Ags::new(&dir, &cfg, font)?;
+        let mut sco = Scenario::open(&dir, &cfg.scenario_file)?;
+        let mut ags = Ags::new(&dir, &cfg, font)?;
+        let mut showed = sco.preload(&dir, |done, total| ags.draw_loading_bar(done, total));
+        showed |= ags.preload_cg(&dir, cfg.preload_cg);
+        if showed {
+            ags.clear_loading_screen();
+        }
         let save = SaveManager::new(&cfg.bup_prefix);
         let (caption_verb, caption_obj) = load_verb_obj(&dir, &cfg.verb_obj_file);
 
@@ -485,7 +490,9 @@ impl Vm {
     fn cmd_g(&mut self) {
         let page = self.cali();
         self.ags.load_cg(&self.dir, page, -1);
-        self.ags.present();
+        if self.ags.dest_screen == 0 {
+            self.ags.present();
+        }
     }
 
     fn cmd_h(&mut self) {
@@ -797,7 +804,9 @@ impl Vm {
             transparent = 12;
         }
         self.ags.load_cg(&self.dir, page, transparent);
-        self.ags.present();
+        if self.ags.dest_screen == 0 {
+            self.ags.present();
+        }
     }
 
     fn cmd_v(&mut self) {
@@ -857,17 +866,38 @@ impl Vm {
                 } else if param == 10001 {
                     self.wait_keydown = true;
                 } else {
-                    self.ags.present();
+                    let synced = self.ags.present();
                     let frames = param as u32;
                     let mut latched = 0u8;
-                    for _ in 0..frames {
-                        vdp::sync(None);
+                    if synced && frames > 0 {
                         let k = self.input.poll(max_h);
                         self.vars[0] = k as u16;
                         if k != 0 {
                             latched = k;
-                            if self.wait_keydown {
-                                break;
+                        }
+                        if !(k != 0 && self.wait_keydown) {
+                            for _ in 0..(frames - 1) {
+                                vdp::sync(None);
+                                let k = self.input.poll(max_h);
+                                self.vars[0] = k as u16;
+                                if k != 0 {
+                                    latched = k;
+                                    if self.wait_keydown {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        for _ in 0..frames {
+                            vdp::sync(None);
+                            let k = self.input.poll(max_h);
+                            self.vars[0] = k as u16;
+                            if k != 0 {
+                                latched = k;
+                                if self.wait_keydown {
+                                    break;
+                                }
                             }
                         }
                     }

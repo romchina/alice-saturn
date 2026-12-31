@@ -5,7 +5,7 @@
 //! `after_cd_data_read()` seamlessly resumes CD-DA from that FAD afterward.
 
 use crate::config::GameConfig;
-use core::ptr::{read_volatile, write_volatile};
+use core::ptr::read_volatile;
 use yaul::cd::{self, PlayRepeat, Toc, CD_STATUS_PAUSE, CD_STATUS_PLAY, CD_STATUS_SEEK};
 
 struct AudioState {
@@ -20,6 +20,7 @@ struct AudioState {
     loop_enabled: bool,
     paused_for_read: bool,
     resume_fad: u32,
+    track_start_fad: u32,
     track_end_fad: u32,
     mark: u8,
     looped: u8,
@@ -37,6 +38,7 @@ static mut STATE: AudioState = AudioState {
     loop_enabled: true,
     paused_for_read: false,
     resume_fad: 0,
+    track_start_fad: 150,
     track_end_fad: 0,
     mark: 0,
     looped: 0,
@@ -57,6 +59,8 @@ pub fn init(cfg: &GameConfig) {
         st.loop_enabled = true;
         st.paused_for_read = false;
         st.resume_fad = 0;
+        st.track_start_fad = 150;
+        st.track_end_fad = 0;
         st.track_end_fad = 0;
         st.mark = 0;
         st.looped = 0;
@@ -153,7 +157,9 @@ pub fn play_music(page: u16) {
             st.paused_for_read = false;
             st.looped = 0;
             if let Some(ref toc) = st.toc {
+                st.track_start_fad = toc.track(track).map_or(150, |t| t.fad);
                 st.track_end_fad = track_end_fad(toc, track);
+                st.resume_fad = st.track_start_fad;
             }
         }
     }
@@ -169,6 +175,8 @@ pub fn stop_music() {
         st.current_track = 0;
         st.paused_for_read = false;
         st.resume_fad = 0;
+        st.track_start_fad = 150;
+        st.track_end_fad = 0;
     }
 }
 
@@ -202,13 +210,14 @@ pub fn before_cd_data_read() {
         if st.current_track == 0 || st.paused_for_read {
             return;
         }
+        // Always mark paused_for_read even if the drive is currently seeking (e.g. right after play_music).
+        st.paused_for_read = true;
         if let Ok(status) = cd::status_get() {
-            if status.status == CD_STATUS_PLAY || status.status == CD_STATUS_SEEK {
+            if (status.status == CD_STATUS_PLAY || status.status == CD_STATUS_PAUSE)
+                && status.fad >= st.track_start_fad
+                && status.fad < st.track_end_fad
+            {
                 st.resume_fad = status.fad;
-                st.paused_for_read = true;
-            } else if status.status == CD_STATUS_PAUSE && status.fad >= 150 {
-                st.resume_fad = status.fad;
-                st.paused_for_read = true;
             }
         }
     }
@@ -227,7 +236,9 @@ pub fn after_cd_data_read() {
         } else {
             PlayRepeat::Once
         };
-        let resumed = if st.resume_fad >= 150 && st.track_end_fad > st.resume_fad + 32 {
+        let resumed = if st.resume_fad > st.track_start_fad + 75
+            && st.track_end_fad > st.resume_fad + 32
+        {
             let rem = st.track_end_fad - st.resume_fad;
             cd::cdda_play_fad(st.resume_fad, rem, repeat).is_ok()
         } else {
@@ -236,6 +247,6 @@ pub fn after_cd_data_read() {
         if !resumed {
             let _ = cd::cdda_play_track(st.current_track, st.current_track, repeat);
         }
-        write_volatile(&raw mut st.resume_fad, 0);
+        let _ = read_volatile(&raw const st.resume_fad);
     }
 }

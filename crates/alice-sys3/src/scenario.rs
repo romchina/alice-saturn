@@ -43,6 +43,10 @@ impl Scenario {
         }
     }
 
+    pub fn preload(&mut self, dir: &DirCache, on_progress: impl FnMut(usize, usize)) -> bool {
+        self.adisk.preload_whole_file(dir, 512 * 1024, on_progress)
+    }
+
     #[inline]
     pub fn page(&self) -> usize {
         self.page

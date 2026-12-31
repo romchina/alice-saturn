@@ -10,7 +10,7 @@
 
 - **原汁原味 Hi-Res 256 色输出**：VDP2 `1024×512` 8bpp 位图 + **CRAM Mode 2（RGB888）**，默认 `640×448i`（`Y:400` 居中上下黑边 24px），支持 `Y 232,1` 动态切换 `640×480i`。
 - **LWRAM 安全高速刷屏**：双 `640×480` 帧缓冲与 `FONT16.BIN` 驻留 Low WRAM，脏矩形通过 **CPU-DMAC Ch1** 写入 VDP2 VRAM（规避实机 SCU DMA 访问 LWRAM 锁死问题）。
-- **流式 DRI 与 CG 解码**：按需从 CD-ROM 流式读取多盘 `.DAT` 档案（基于 `cdfs::DirCache` + 零分配 `read_range`），内置纯 Rust **PMS8（256 色）/ VSP（16 色）/ GL3** 解码器。
+- **流式 DRI 与智能 RAM 缓存**：单次寻道流式读取 `.DAT` 档案（基于 `cdfs::DirCache` + `read_range`），启动自动探测 **1 MB / 4 MB 扩展 RAM 卡带**（`yaul::mm::extram`，默认 `preload_cg = auto` 优先将脚本与高密度 CG 分盘预加载至 RAM 并显示 `NOW LOADING...` 进度条，彻底消除 CD-DA 断音与读盘卡顿）；无扩展卡时自动退回多级 LRU 缓存。内置纯 Rust **PMS8（256 色）/ VSP（16 色）/ GL3** 解码器。
 - **完整日文字库与文本兼容**：`AF16` 点阵格式（`8×16` + `16×16`），完整支持 Shift-JIS、`GAIJI.DAT` 自定义外字、`ank_to_zenkaku_kuten` 单字节压缩平假名/全角转换、`Y 240` 半角 ASCII 切换、`SysEng` 引号字符串（`'...'` / `"..."` 及 `REV` 标记），以及 `24/32/48/64` 号最近邻缩放。
 - **多音轨 CD-DA 音频**：`audio.rs` 配合红皮书多音轨封盘（Track 01 `MODE1/2352` + Track 02..99 `AUDIO`），支持 `Z 100+x, y` 动态曲目映射与 `use_cd_audio_map` 开关（兼容预渲染 FM 与原版 CD-DA），在 CD 读盘前后自动保存/恢复播放 FAD。
 - **存档与外设**：支持 Saturn BIOS Backup RAM（`BUP`）存档（`ASV4` 格式，含 RPG `V` 变量/字符串栈与窗口状态，向下兼容 `ASV3`）与 SMPC RTC 时间戳，支持手柄与 Saturn Shuttle Mouse。
@@ -100,6 +100,7 @@ Linux / macOS：
    english = false             # SysEng 英文补丁版设为 true（返回菜单显示 Back）
    ayumi_menu_fix = false      # 仅 Ayumi CD/Live 开启
    allow_480i = true           # 允许 Y 232,1 动态切换 640x480i
+   preload_cg = auto           # 扩展 RAM 卡预加载：off / auto（默认，跳过 >3 MiB 单盘）/ always
    bup_prefix = MYGAME         # Saturn BUP 存档名前缀（最多 7 个大写字母/数字）
    bgm_track_base = 2          # 首个 BGM 音轨号（>= 2）
    cdda_track_base = 2         # Z 100+x,1 对应的物理 CD-DA 音轨号（>= 2）

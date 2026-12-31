@@ -17,7 +17,6 @@ use yaul::vdp;
 
 pub const SCREEN_W: usize = 640;
 pub const MAX_SCREEN_H: usize = 480;
-const FB_SIZE: usize = SCREEN_W * MAX_SCREEN_H; // 307,200 bytes
 
 #[derive(Copy, Clone, Debug)]
 pub struct TextStyle {
@@ -170,6 +169,7 @@ pub struct Ags {
     cg_scratch: Vec<u8>,
 
     pub screen_height: usize,
+    pub fb_height: usize,
     pub active_res: Resolution,
     pub allow_480i: bool,
     pub y_offset: usize,
@@ -212,8 +212,10 @@ pub struct Ags {
 
 impl Ags {
     pub fn new(dir: &DirCache, cfg: &GameConfig, font: BitmapFont) -> Option<Self> {
-        let front = LwramBuf::new_zeroed(FB_SIZE)?;
-        let back = LwramBuf::new_zeroed(FB_SIZE)?;
+        let fb_height = if cfg.allow_480i { MAX_SCREEN_H } else { 400 };
+        let fb_size = SCREEN_W * fb_height;
+        let front = LwramBuf::new_zeroed(fb_size)?;
+        let back = LwramBuf::new_zeroed(fb_size)?;
         let cg_archive = DriArchive::open(dir, &cfg.default_cg_file).unwrap_or_else(DriArchive::empty);
         let gaiji = load_gaiji(dir);
 
@@ -230,6 +232,7 @@ impl Ags {
             cg_archive,
             cg_scratch: Vec::new(),
             screen_height: 400,
+            fb_height,
             active_res: Resolution::Res640x448i,
             allow_480i: cfg.allow_480i,
             y_offset: 24,
@@ -421,7 +424,7 @@ impl Ags {
                 &self.cg_scratch,
                 target_buf,
                 SCREEN_W,
-                MAX_SCREEN_H,
+                self.fb_height,
                 dest,
                 self.extract_cg,
                 transparent,
@@ -437,7 +440,7 @@ impl Ags {
                         &self.cg_scratch,
                         target_buf,
                         SCREEN_W,
-                        MAX_SCREEN_H,
+                        self.fb_height,
                         dest,
                         self.extract_cg,
                         transparent,
@@ -452,7 +455,7 @@ impl Ags {
                         &self.cg_scratch,
                         target_buf,
                         SCREEN_W,
-                        MAX_SCREEN_H,
+                        self.fb_height,
                         dest,
                         self.extract_cg,
                         transparent,
@@ -477,7 +480,7 @@ impl Ags {
     }
 
     pub fn set_pixel(&mut self, screen: u8, x: i32, y: i32, color: u8) {
-        if x < 0 || x >= SCREEN_W as i32 || y < 0 || y >= MAX_SCREEN_H as i32 {
+        if x < 0 || x >= SCREEN_W as i32 || y < 0 || y >= self.fb_height as i32 {
             return;
         }
         let buf = if screen == 0 {
@@ -492,7 +495,7 @@ impl Ags {
     }
 
     pub fn get_pixel(&self, screen: u8, x: i32, y: i32) -> u8 {
-        if x < 0 || x >= SCREEN_W as i32 || y < 0 || y >= MAX_SCREEN_H as i32 {
+        if x < 0 || x >= SCREEN_W as i32 || y < 0 || y >= self.fb_height as i32 {
             return 0;
         }
         let buf = if screen == 0 {
@@ -511,60 +514,70 @@ impl Ags {
         }
         let src_is_front = self.src_screen == 0;
         let dst_is_front = self.dest_screen == 0;
+        let fb_h = self.fb_height as i32;
 
-        for row in 0..h {
-            let sy_i = sy + row;
-            let dy_i = dy + row;
-            if sy_i < 0 || sy_i >= MAX_SCREEN_H as i32 || dy_i < 0 || dy_i >= MAX_SCREEN_H as i32 {
-                continue;
-            }
-            if src_is_front == dst_is_front {
-                let buf = if dst_is_front {
-                    self.front.as_mut_slice()
-                } else {
-                    self.back.as_mut_slice()
-                };
-                if dy_i <= sy_i || (sy_i == dy_i && dx <= sx) {
-                    for col in 0..w {
-                        let sx_i = sx + col;
-                        let dx_i = dx + col;
-                        if sx_i >= 0 && sx_i < SCREEN_W as i32 && dx_i >= 0 && dx_i < SCREEN_W as i32 {
-                            let c = buf[(sy_i as usize) * SCREEN_W + (sx_i as usize)];
-                            buf[(dy_i as usize) * SCREEN_W + (dx_i as usize)] = c;
-                        }
+        let sx0 = sx.max(0);
+        let dx0 = dx.max(0);
+        let skip = (sx0 - sx).max(dx0 - dx);
+        let sx_a = sx + skip;
+        let dx_a = dx + skip;
+        if sx_a >= SCREEN_W as i32 || dx_a >= SCREEN_W as i32 {
+            return;
+        }
+        let take = (w - skip)
+            .min(SCREEN_W as i32 - sx_a)
+            .min(SCREEN_W as i32 - dx_a);
+        if take <= 0 {
+            return;
+        }
+        let sx_au = sx_a as usize;
+        let dx_au = dx_a as usize;
+        let take_u = take as usize;
+
+        if src_is_front == dst_is_front {
+            let buf = if dst_is_front {
+                self.front.as_mut_slice()
+            } else {
+                self.back.as_mut_slice()
+            };
+            if dy <= sy {
+                for row in 0..h {
+                    let sy_i = sy + row;
+                    let dy_i = dy + row;
+                    if sy_i < 0 || sy_i >= fb_h || dy_i < 0 || dy_i >= fb_h {
+                        continue;
                     }
-                } else {
-                    for col in (0..w).rev() {
-                        let sx_i = sx + col;
-                        let dx_i = dx + col;
-                        if sx_i >= 0 && sx_i < SCREEN_W as i32 && dx_i >= 0 && dx_i < SCREEN_W as i32 {
-                            let c = buf[(sy_i as usize) * SCREEN_W + (sx_i as usize)];
-                            buf[(dy_i as usize) * SCREEN_W + (dx_i as usize)] = c;
-                        }
-                    }
+                    let s_off = (sy_i as usize) * SCREEN_W + sx_au;
+                    let d_off = (dy_i as usize) * SCREEN_W + dx_au;
+                    buf.copy_within(s_off..s_off + take_u, d_off);
                 }
             } else {
-                let (src_s, dst_s) = if src_is_front {
-                    (self.front.as_slice(), self.back.as_mut_slice())
-                } else {
-                    (self.back.as_slice(), self.front.as_mut_slice())
-                };
-                let sx0 = sx.max(0) as usize;
-                let dx0 = dx.max(0) as usize;
-                let sx_skip = (sx0 as i32 - sx) as usize;
-                let dx_skip = (dx0 as i32 - dx) as usize;
-                let skip = sx_skip.max(dx_skip);
-                let sx_a = (sx + skip as i32).max(0) as usize;
-                let dx_a = (dx + skip as i32).max(0) as usize;
-                let take = (w as usize)
-                    .saturating_sub(skip)
-                    .min(SCREEN_W.saturating_sub(sx_a))
-                    .min(SCREEN_W.saturating_sub(dx_a));
-                if take > 0 {
-                    let s_off = (sy_i as usize) * SCREEN_W + sx_a;
-                    let d_off = (dy_i as usize) * SCREEN_W + dx_a;
-                    dst_s[d_off..d_off + take].copy_from_slice(&src_s[s_off..s_off + take]);
+                for row in (0..h).rev() {
+                    let sy_i = sy + row;
+                    let dy_i = dy + row;
+                    if sy_i < 0 || sy_i >= fb_h || dy_i < 0 || dy_i >= fb_h {
+                        continue;
+                    }
+                    let s_off = (sy_i as usize) * SCREEN_W + sx_au;
+                    let d_off = (dy_i as usize) * SCREEN_W + dx_au;
+                    buf.copy_within(s_off..s_off + take_u, d_off);
                 }
+            }
+        } else {
+            let (src_s, dst_s) = if src_is_front {
+                (self.front.as_slice(), self.back.as_mut_slice())
+            } else {
+                (self.back.as_slice(), self.front.as_mut_slice())
+            };
+            for row in 0..h {
+                let sy_i = sy + row;
+                let dy_i = dy + row;
+                if sy_i < 0 || sy_i >= fb_h || dy_i < 0 || dy_i >= fb_h {
+                    continue;
+                }
+                let s_off = (sy_i as usize) * SCREEN_W + sx_au;
+                let d_off = (dy_i as usize) * SCREEN_W + dx_au;
+                dst_s[d_off..d_off + take_u].copy_from_slice(&src_s[s_off..s_off + take_u]);
             }
         }
         if dst_is_front {
@@ -576,7 +589,7 @@ impl Ags {
         let x0 = sx.max(0) as usize;
         let y0 = sy.max(0) as usize;
         let x1 = (ex + 1).clamp(0, SCREEN_W as i32) as usize;
-        let y1 = (ey + 1).clamp(0, MAX_SCREEN_H as i32) as usize;
+        let y1 = (ey + 1).clamp(0, self.fb_height as i32) as usize;
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -737,7 +750,7 @@ impl Ags {
                             blit_glyph_16(
                                 self.front.as_mut_slice(),
                                 SCREEN_W,
-                                MAX_SCREEN_H,
+                                self.fb_height,
                                 cur_x,
                                 cur_y,
                                 bmp,
@@ -755,7 +768,7 @@ impl Ags {
                         blit_glyph_8(
                             self.front.as_mut_slice(),
                             SCREEN_W,
-                            MAX_SCREEN_H,
+                            self.fb_height,
                             cur_x,
                             cur_y,
                             glyph,
@@ -770,7 +783,7 @@ impl Ags {
                     blit_glyph_16(
                         self.front.as_mut_slice(),
                         SCREEN_W,
-                        MAX_SCREEN_H,
+                        self.fb_height,
                         cur_x,
                         cur_y,
                         glyph,
@@ -786,7 +799,7 @@ impl Ags {
                         blit_glyph_16(
                             self.front.as_mut_slice(),
                             SCREEN_W,
-                            MAX_SCREEN_H,
+                            self.fb_height,
                             cur_x,
                             cur_y,
                             glyph,
@@ -801,7 +814,7 @@ impl Ags {
                 blit_glyph_8(
                     self.front.as_mut_slice(),
                     SCREEN_W,
-                    MAX_SCREEN_H,
+                    self.fb_height,
                     cur_x,
                     cur_y,
                     glyph,
@@ -884,7 +897,7 @@ impl Ags {
         let x = self.text_w[wi].ex - 16;
         let y = self.text_w[wi].ey - 16;
         let c = self.text.font_color;
-        blit_glyph_16(self.front.as_mut_slice(), SCREEN_W, MAX_SCREEN_H, x, y, &PUSH_BITMAP, 16, c);
+        blit_glyph_16(self.front.as_mut_slice(), SCREEN_W, self.fb_height, x, y, &PUSH_BITMAP, 16, c);
         self.invalidate(x, y, 16, 16);
     }
 
@@ -963,7 +976,7 @@ impl Ags {
         let w = (self.menu_w[wi].ex - self.menu_w[wi].sx + 1).max(320) as usize;
         let h = (self.menu_w[wi].ey - self.menu_w[wi].sy + 1).max(260) as usize;
         let target_w = w.min(SCREEN_W);
-        let target_h = h.min(MAX_SCREEN_H);
+        let target_h = h.min(self.fb_height);
         let needed = target_w * target_h;
         if self.menu_buf.len() != needed {
             self.menu_buf.resize(needed, self.menu.back_color);
@@ -1045,7 +1058,7 @@ impl Ags {
         let front = self.front.as_mut_slice();
         for row in 0..copy_h {
             let dy = sy + row as i32;
-            if dy < 0 || dy >= MAX_SCREEN_H as i32 {
+            if dy < 0 || dy >= self.fb_height as i32 {
                 continue;
             }
             let src_off = row * self.menu_buf_w;
@@ -1066,7 +1079,7 @@ impl Ags {
         let x0 = x.max(0) as usize;
         let y0 = y.max(0) as usize;
         let x1 = (x + w).clamp(0, SCREEN_W as i32) as usize;
-        let y1 = (y + h).clamp(0, MAX_SCREEN_H as i32) as usize;
+        let y1 = (y + h).clamp(0, self.fb_height as i32) as usize;
         if x0 >= x1 || y0 >= y1 {
             return None;
         }
@@ -1102,10 +1115,59 @@ impl Ags {
         self.invalidate(saved.x, saved.y, saved.w as i32, saved.h as i32);
     }
 
-    /// Flushes dirty screen regions and palette updates to VDP2 at VBlank.
-    pub fn present(&mut self) {
-        if self.dirty.is_none() && !self.palette_dirty && self.scroll == self.last_scroll {
+    /// Preloads dense CG archive disks into an Extended RAM Cartridge while showing progress.
+    pub fn preload_cg(&mut self, dir: &DirCache, mode: u8) -> bool {
+        let mut arc = core::mem::replace(&mut self.cg_archive, DriArchive::empty());
+        let showed = arc.preload_cg_disks(dir, mode, |done, total| self.draw_loading_bar(done, total));
+        self.cg_archive = arc;
+        showed
+    }
+
+    pub fn draw_loading_bar(&mut self, done: usize, total: usize) {
+        if total == 0 {
             return;
+        }
+        if done == 0 {
+            self.front.as_mut_slice().fill(0);
+            self.invalidate(0, 0, SCREEN_W as i32, self.screen_height as i32);
+        }
+        let label = b"NOW LOADING...";
+        let start_x = ((SCREEN_W - label.len() * 8) / 2) as i32;
+        for (i, &ch) in label.iter().enumerate() {
+            let glyph = self.font.glyph_half(ch);
+            blit_glyph_8(
+                self.front.as_mut_slice(),
+                SCREEN_W,
+                self.fb_height,
+                start_x + (i as i32) * 8,
+                170,
+                glyph,
+                16,
+                15,
+            );
+        }
+        self.box_line(0, 160, 196, 479, 209, 15);
+        let fill_max = 316usize;
+        let fill_w = ((done as u64).saturating_mul(fill_max as u64) / (total as u64))
+            .min(fill_max as u64) as i32;
+        if fill_w > 0 {
+            self.box_fill(0, 162, 198, 162 + fill_w - 1, 207, 15);
+        }
+        self.invalidate(start_x, 170, 480, 44);
+        let _ = self.present();
+    }
+
+    pub fn clear_loading_screen(&mut self) {
+        self.front.as_mut_slice().fill(0);
+        self.dirty = Some((0, 0, SCREEN_W, self.screen_height));
+        let _ = self.present();
+    }
+
+    /// Flushes dirty screen regions and palette updates to VDP2 at VBlank.
+    /// Returns `true` if a VBlank sync occurred.
+    pub fn present(&mut self) -> bool {
+        if self.dirty.is_none() && !self.palette_dirty && self.scroll == self.last_scroll {
+            return false;
         }
         vdp::sync(None);
 
@@ -1130,6 +1192,7 @@ impl Ags {
                 vdp2::blit_8bpp_rect_1024(ax0, self.y_offset + y0, w, h, src_slice, SCREEN_W);
             }
         }
+        true
     }
 }
 

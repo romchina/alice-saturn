@@ -12,6 +12,9 @@ pub struct GameConfig {
     pub y254_platform: u16,
     pub ayumi_menu_fix: bool,
     pub allow_480i: bool,
+    /// Boot-time CG preload mode when an Extended RAM Cartridge is present:
+    /// `0` = off, `1` = auto (default, skips disks > 3 MiB), `2` = always.
+    pub preload_cg: u8,
     pub bup_prefix: String,
     pub bgm_track_base: u8,
     pub cdda_track_base: u8,
@@ -41,6 +44,7 @@ impl GameConfig {
             y254_platform: 0,
             ayumi_menu_fix: false,
             allow_480i: true,
+            preload_cg: 1,
             bup_prefix: String::from("ALICE"),
             bgm_track_base: 2,
             cdda_track_base: 2,
@@ -91,6 +95,14 @@ impl GameConfig {
                 cfg.ayumi_menu_fix = parse_bool(val);
             } else if eq_ci(key, "allow_480i") {
                 cfg.allow_480i = parse_bool(val);
+            } else if eq_ci(key, "preload_cg") {
+                cfg.preload_cg = if eq_ci(val, "false") || eq_ci(val, "off") || eq_ci(val, "no") || val == "0" {
+                    0
+                } else if eq_ci(val, "true") || eq_ci(val, "on") || eq_ci(val, "yes") || val == "2" {
+                    2
+                } else {
+                    1
+                };
             } else if eq_ci(key, "bup_prefix") {
                 let mut p = to_upper_ascii(val);
                 if p.len() > 7 {

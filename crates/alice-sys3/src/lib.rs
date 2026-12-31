@@ -32,6 +32,7 @@ fn fatal_screen(r: u8, g: u8, b: u8) -> ! {
 /// `FONT16.BIN`, the scenario archive, and runs the AliceSoft VM loop forever.
 pub fn run() -> ! {
     yaul::init(Resolution::Res640x448i);
+    let _ = yaul::mm::extram::init();
     scsp::init();
     scsp::set_cdda_volume(7, 7, 0x0F, 0x1F);
 
