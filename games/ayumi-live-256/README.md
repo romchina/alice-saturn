@@ -41,5 +41,6 @@ From a legally owned copy of *Ayumi-chan Monogatari Jissyaban* (FM-TOWNS, 1995):
 - `y254_platform = 3`: reports FM-TOWNS platform to script command `Y 254`.
 - `ayumi_menu_fix = true`: preserves menu backing buffer (`p5 = 1` in `B 1`).
 - `allow_480i = true`: enables dynamic switching between `640×448i` (`Y:400`) and `640×480i` (`Y:480`) via `Y 232,1`.
+- `preload_cg = auto`: auto-detects a 1 MB / 4 MB Extended RAM Cartridge, preloads `ADISK.DAT`, skips `>3 MiB` CG archives, and uses the RAM Cart as a large CG LRU cache (`build.ps1 -Run` / `build.sh --run` pass `-ss.cart extram4`).
 - `bup_prefix = AYUMI`: Saturn Backup RAM save identifier.
 - `bgm_track_base = 2`: maps music page 1..N to CD-DA tracks 2..(N+1).

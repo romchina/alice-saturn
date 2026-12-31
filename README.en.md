@@ -4,7 +4,7 @@
 
 A universal **AliceSoft System 1–3 engine for Sega Saturn** written in pure Rust (`#![no_std]` + `alloc`) on top of [`romchina/segasaturn-rust`](https://github.com/romchina/segasaturn-rust) (`rustc_codegen_gcc`).
 
-*Ayumi-chan Monogatari Jissyaban* (`games/ayumi-live-256`) is included as a configuration example only. **This repository contains NO copyrighted game data, scripts, CGs, fonts, BIOS files, or audio tracks.** Users must supply legally owned original game files to build runnable disc images.
+Two verified configuration examples are included: *Ayumi-chan Monogatari Jissyaban* (`games/ayumi-live-256`) and *Rance 4.1 ~Save the Medicine Plant!~* (`games/rance41`, verified on FM-TOWNS 18-track CD-DA with zero dropouts on a 4 MB Extended RAM Cartridge), alongside `games/rance42`. **This repository contains NO copyrighted game data, scripts, CGs, fonts, BIOS files, or audio tracks.** Users must supply legally owned original game files to build runnable disc images.
 
 ## Key Features
 
@@ -14,7 +14,7 @@ A universal **AliceSoft System 1–3 engine for Sega Saturn** written in pure Ru
 - **Full Japanese Bitmap Font & Text Pipeline**: `AF16` (`8×16` + `16×16`) font format with Shift-JIS decoding, `GAIJI.DAT` user-defined glyphs, AliceSoft single-byte ANK-to-Zenkaku hiragana/symbol mapping (`ank_to_zenkaku_kuten`), `Y 240` half-width ASCII switching, `SysEng` quoted strings (`'...'` / `"..."` + `REV` marker), and nearest-neighbor scaling for `24/32/48/64` pt text.
 - **Multi-Track CD-DA Audio**: Track 01 `MODE1/2352` + Tracks 02..99 Red Book `AUDIO`, with `Z 100+x, y` dynamic track mapping and `use_cd_audio_map` toggle (supporting both pre-rendered FM and original CD-DA), automatically saving/resuming playback FAD across CD data reads.
 - **Saves & Input**: Saturn BIOS Backup RAM (`BUP`) save slots (`ASV4` with RPG `V` variable/string stacks and window state; backwards-compatible with `ASV3`) + global state with SMPC RTC timestamps, standard digital pad and Saturn Shuttle Mouse support.
-- **Data-Driven Configuration**: Per-game behavior lives in `ALICE.CFG` on the disc root. Compiled HWRAM footprint for `ayumi-live-256` is ~**93.2 KiB** (`text=93616, data=932, bss=900`).
+- **Data-Driven Configuration**: Per-game behavior lives in `ALICE.CFG` on the disc root. Compiled HWRAM footprint is ~**117.2 KiB** (`text=117960, data=1040, bss=1028`).
 
 ## Repository Layout
 
@@ -44,9 +44,9 @@ build.ps1 / build.sh          # Cross-platform Docker build & BIN/CUE mastering 
 2. Python 3 + Pillow (for `gen_font16.py`), and optionally `ffmpeg` (for OGG/WAV CD-DA conversion).
 3. [Mednafen](https://mednafen.github.io/) with a legally obtained Japanese Saturn BIOS (or real Saturn + ODE / flash cart).
 
-### Build the `ayumi-live-256` Example
+### Build the Verified Examples (`ayumi-live-256` / `rance41`)
 
-See [games/ayumi-live-256/README.md](games/ayumi-live-256/README.md) for asset preparation details.
+See [games/ayumi-live-256/README.md](games/ayumi-live-256/README.md) and [games/rance41/README.md](games/rance41/README.md) (plus [games/rance42/README.md](games/rance42/README.md)) for asset preparation details. Example with `ayumi-live-256`:
 
 ```powershell
 # 1. Generate FONT16.BIN (use a clean Japanese Gothic font such as MTLc3m.ttf or BIZ-UDGothicR.ttc)
@@ -61,17 +61,19 @@ python tools/pack_alice_game.py `
   --audio-out games/ayumi-live-256/audio_stage `
   --extra-audio-ogg <optional original audio tracks...>
 
-# 3. Compile and master out/ayumi-live-256.{elf,iso,bin,cue}
+# 3. Compile and master out/<game>.{elf,iso,bin,cue}
 .\build.ps1 -Game ayumi-live-256 -SdkRoot <path/to/segasaturn-rust> -Run
+.\build.ps1 -Game rance41 -SdkRoot <path/to/segasaturn-rust> -Run
 ```
 
 Linux / macOS:
 
 ```bash
 ./build.sh --game ayumi-live-256 --sdk <path/to/segasaturn-rust> --run
+./build.sh --game rance41 --sdk <path/to/segasaturn-rust> --run
 ```
 
-> Both `build.ps1 -Run` and `build.sh --run` pass `-ss.xscale 2 -ss.yscale 2` to Mednafen so Hi-Res `640×448i` avoids 1× nearest-neighbor horizontal column drops. If using a 1× window, pass `-ss.videoip 1` or `-ss.correct_aspect 0`.
+> Both `build.ps1 -Run` and `build.sh --run` pass `-ss.cart extram4 -ss.xscale 2 -ss.yscale 2` to Mednafen: the 4 MB Extended RAM Cartridge enables `preload_cg = auto` for dropout-free CD-DA playback, and 2× scaling avoids 1× nearest-neighbor horizontal column drops on Hi-Res `640×448i`. If using a 1× window, pass `-ss.videoip 1` or `-ss.correct_aspect 0`.
 
 ## Porting Another AliceSoft Game
 

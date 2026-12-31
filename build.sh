@@ -101,5 +101,5 @@ fi
 
 if [ "${RUN}" = "1" ]; then
   echo "Launching Mednafen: ${OUT_CUE}"
-  mednafen -ss.region_autodetect 0 -ss.region_default jp -ss.xscale 2 -ss.yscale 2 "${OUT_CUE}"
+  mednafen -ss.region_autodetect 0 -ss.region_default jp -ss.cart extram4 -ss.xscale 2 -ss.yscale 2 "${OUT_CUE}"
 fi

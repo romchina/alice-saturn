@@ -56,4 +56,5 @@ From a legally owned copy of *Rance 4.2*:
 - `u_transp_28_to_12 = true`: remaps `U` command transparent index `28 -> 12`.
 - `verb_obj_file = AG00.DAT`: loads verb/object menu captions when present.
 - `allow_480i = false`: keeps `640×448i` (`Y:400`) mode.
+- `preload_cg = auto`: auto-detects a 1 MB / 4 MB Extended RAM Cartridge (`-ss.cart extram4` in `build.ps1 -Run` / `build.sh --run`), preloads `ADISK.DAT` and compact CG archives with a `NOW LOADING...` bar, and uses remaining RAM Cart space as an LRU cache.
 - `bup_prefix = RANCE42`: Saturn Backup RAM save prefix (stores full `V` variable/string stacks via `ASV4`).

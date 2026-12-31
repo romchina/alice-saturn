@@ -122,5 +122,5 @@ if ($UseNativeBin2352) {
 
 if ($Run) {
     Write-Host "Launching Mednafen with $OutCue..." -ForegroundColor Cyan
-    & mednafen.exe '-ss.region_autodetect' '0' '-ss.region_default' 'jp' '-ss.xscale' '2' '-ss.yscale' '2' $OutCue
+    & mednafen.exe '-ss.region_autodetect' '0' '-ss.region_default' 'jp' '-ss.cart' 'extram4' '-ss.xscale' '2' '-ss.yscale' '2' $OutCue
 }

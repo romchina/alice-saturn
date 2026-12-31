@@ -4,7 +4,7 @@
 
 基于 [`romchina/segasaturn-rust`](https://github.com/romchina/segasaturn-rust)（纯 Rust `#![no_std]` + `alloc`，`rustc_codegen_gcc`）构建的 **AliceSoft System 1–3 世嘉土星（Sega Saturn）通用游戏引擎**。
 
-本仓库以《あゆみちゃん物語 実写版》（`games/ayumi-live-256`）作为参考配置示例，**不包含任何受版权保护的游戏数据、脚本、CG、字体、BIOS 或音频文件**；用户需自行提供合法拥有的原版游戏文件进行打包构建。
+本仓库包含两个已完整实机级验证的参考配置示例：《あゆみちゃん物語 実写版》（`games/ayumi-live-256`）与《ランス 4.1 〜お薬工場を救え！〜》（`games/rance41`，FM-TOWNS 18 轨 CD-DA + 4 MB 扩展 RAM 卡零断音验证通过），另附《ランス 4.2》（`games/rance42`）配置。**不包含任何受版权保护的游戏数据、脚本、CG、字体、BIOS 或音频文件**；用户需自行提供合法拥有的原版游戏文件进行打包构建。
 
 ## 核心特性
 
@@ -14,7 +14,7 @@
 - **完整日文字库与文本兼容**：`AF16` 点阵格式（`8×16` + `16×16`），完整支持 Shift-JIS、`GAIJI.DAT` 自定义外字、`ank_to_zenkaku_kuten` 单字节压缩平假名/全角转换、`Y 240` 半角 ASCII 切换、`SysEng` 引号字符串（`'...'` / `"..."` 及 `REV` 标记），以及 `24/32/48/64` 号最近邻缩放。
 - **多音轨 CD-DA 音频**：`audio.rs` 配合红皮书多音轨封盘（Track 01 `MODE1/2352` + Track 02..99 `AUDIO`），支持 `Z 100+x, y` 动态曲目映射与 `use_cd_audio_map` 开关（兼容预渲染 FM 与原版 CD-DA），在 CD 读盘前后自动保存/恢复播放 FAD。
 - **存档与外设**：支持 Saturn BIOS Backup RAM（`BUP`）存档（`ASV4` 格式，含 RPG `V` 变量/字符串栈与窗口状态，向下兼容 `ASV3`）与 SMPC RTC 时间戳，支持手柄与 Saturn Shuttle Mouse。
-- **轻量数据驱动**：所有游戏差异通过光盘根目录 `ALICE.CFG` 配置；`ayumi-live-256` 示例编译后 HWRAM 占用约 **93.2 KiB**（`text=93616, data=932, bss=900`）。
+- **轻量数据驱动**：所有游戏差异通过光盘根目录 `ALICE.CFG` 配置；编译后 HWRAM 占用约 **117.2 KiB**（`text=117960, data=1040, bss=1028`）。
 
 ## 目录结构
 
@@ -54,9 +54,9 @@ build.ps1 / build.sh          # 跨平台 Docker 构建与 BIN/CUE 打包脚本
 2. Python 3 + Pillow（用于 `tools/gen_font16.py`），以及可选的 `ffmpeg`（用于转换 OGG/WAV CD-DA 音轨）。
 3. [Mednafen](https://mednafen.github.io/)（配备合法获取的日版 Saturn BIOS）或其他支持多音轨 `.bin`/`.cue` 的模拟器 / 实机烧录卡。
 
-### 以 `ayumi-live-256` 为例构建
+### 以已验证示例构建（`ayumi-live-256` / `rance41`）
 
-完整资产准备步骤见 [games/ayumi-live-256/README.md](games/ayumi-live-256/README.md)。简而言之：
+完整资产准备步骤见 [games/ayumi-live-256/README.md](games/ayumi-live-256/README.md) 与 [games/rance41/README.md](games/rance41/README.md)（另附 [games/rance42/README.md](games/rance42/README.md)）。以 `ayumi-live-256` 为例：
 
 ```powershell
 # 1. 生成 FONT16.BIN（建议配合日文等宽黑体，如 MTLc3m.ttf 或 BIZ-UDGothicR.ttc）
@@ -71,18 +71,20 @@ python tools/pack_alice_game.py `
   --audio-out games/ayumi-live-256/audio_stage `
   --extra-audio-ogg <可选原版音轨...>
 
-# 3. 构建并封盘为 out/ayumi-live-256.{elf,iso,bin,cue}
+# 3. 构建并封盘为 out/<game>.{elf,iso,bin,cue}
 # 自动查找 ../segasaturn-rust、../../segasaturn-rust 或 $env:SATURN_SDK_ROOT
 .\build.ps1 -Game ayumi-live-256 -SdkRoot <path/to/segasaturn-rust> -Run
+.\build.ps1 -Game rance41 -SdkRoot <path/to/segasaturn-rust> -Run
 ```
 
 Linux / macOS：
 
 ```bash
 ./build.sh --game ayumi-live-256 --sdk <path/to/segasaturn-rust> --run
+./build.sh --game rance41 --sdk <path/to/segasaturn-rust> --run
 ```
 
-> 建议启动 Mednafen 时加上 `-ss.xscale 2 -ss.yscale 2`（`build.ps1 -Run` / `build.sh --run` 已默认开启），避免 1× 窗口对 Hi-Res `640×448i` 进行最近邻水平抽列压缩。若必须使用 1× 窗口，可使用本仓库默认的 `anchor="la"` / `thresh=122` 生成饱满点阵，或加上 `-ss.videoip 1` / `-ss.correct_aspect 0`。
+> `build.ps1 -Run` 与 `build.sh --run` 已默认传入 `-ss.cart extram4 -ss.xscale 2 -ss.yscale 2`：4 MB 扩展 RAM 卡可实现 `preload_cg = auto` 预加载与零断音 CD-DA 播放，2× 缩放可避免 1× 窗口对 Hi-Res `640×448i` 进行最近邻水平抽列压缩。若必须使用 1× 窗口，可使用本仓库默认的 `anchor="la"` / `thresh=122` 生成饱满点阵，或加上 `-ss.videoip 1` / `-ss.correct_aspect 0`。
 
 ## 移植其他 AliceSoft 游戏
 
