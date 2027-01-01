@@ -185,51 +185,79 @@ impl DriArchive {
         self.lru_budget = self.lru_bytes.saturating_add(ext).saturating_add(lw).saturating_add(hw);
     }
 
-    /// Preloads the primary archive disk (e.g. `ADISK.DAT`) into RAM when it fits `max_bytes`.
+    /// Preloads all archive disks sharing this suffix (e.g. `ADISK.DAT`, `BDISK.DAT`)
+    /// into RAM while their cumulative size fits within `max_bytes`.
     pub fn preload_whole_file(
         &mut self,
         dir: &DirCache,
         max_bytes: usize,
         mut on_progress: impl FnMut(usize, usize),
     ) -> bool {
-        let _ = dir;
-        let Some(d_slot) = self.disks.iter().position(|d| d.is_some()) else {
-            return false;
-        };
-        let (entry, size) = {
-            let Some(ref hdr) = self.disks[d_slot] else {
-                return false;
-            };
-            if hdr.cached_data.is_some() {
-                return false;
-            }
-            (hdr.entry, hdr.entry.size as usize)
-        };
-        if size == 0 || size > max_bytes {
+        if self.suffix.is_empty() {
             return false;
         }
-        let Some(mut buf) = alloc_hwram_with_reserve(size, HWRAM_SAFETY_MARGIN)
-            .or_else(|| alloc_extram(size))
-            .or_else(|| alloc_lwram_with_reserve(size, LWRAM_SAFETY_MARGIN))
-        else {
-            return false;
-        };
+        let mut selected: Vec<(usize, usize)> = Vec::new();
+        let mut total_bytes = 0usize;
 
-        let show_bar = size >= 256 * 1024;
-        if show_bar {
-            on_progress(0, size);
-        }
         audio::before_cd_data_read();
-        let ok = stream_into_rambuf(&entry, &mut buf, 0, size, show_bar, &mut on_progress);
+        for d_slot in 0..26usize {
+            if self.disks[d_slot].is_none() {
+                let mut fname = String::with_capacity(1 + self.suffix.len());
+                fname.push((b'A' + (d_slot as u8)) as char);
+                fname.push_str(&self.suffix);
+                if let Some(entry) = dir.find(&fname) {
+                    if let Some(hdr) = read_disk_header(&entry) {
+                        self.disks[d_slot] = Some(hdr);
+                    }
+                }
+            }
+            if let Some(ref hdr) = self.disks[d_slot] {
+                if hdr.cached_data.is_some() {
+                    continue;
+                }
+                let size = hdr.entry.size as usize;
+                if size > 0 && total_bytes.saturating_add(size) <= max_bytes {
+                    selected.push((d_slot, size));
+                    total_bytes += size;
+                }
+            }
+        }
         audio::after_cd_data_read();
 
-        if ok {
-            if let Some(ref mut hdr) = self.disks[d_slot] {
-                hdr.cached_data = Some(buf);
+        if selected.is_empty() {
+            self.refresh_lru_budget();
+            return false;
+        }
+
+        let show_bar = total_bytes >= 256 * 1024;
+        if show_bar {
+            on_progress(0, total_bytes);
+        }
+
+        let mut done = 0usize;
+        audio::before_cd_data_read();
+        for (d_slot, size) in selected {
+            let Some(entry) = self.disks[d_slot].as_ref().map(|h| h.entry) else {
+                continue;
+            };
+            let Some(mut buf) = alloc_hwram_with_reserve(size, HWRAM_SAFETY_MARGIN)
+                .or_else(|| alloc_extram(size))
+                .or_else(|| alloc_lwram_with_reserve(size, LWRAM_SAFETY_MARGIN))
+            else {
+                continue;
+            };
+            let ok = stream_into_rambuf(&entry, &mut buf, done, total_bytes, show_bar, &mut on_progress);
+            if ok {
+                done += size;
+                if let Some(ref mut hdr) = self.disks[d_slot] {
+                    hdr.cached_data = Some(buf);
+                }
             }
         }
+        audio::after_cd_data_read();
+
         self.refresh_lru_budget();
-        ok && show_bar
+        done > 0 && show_bar
     }
 
     /// Greedily preloads the smallest-entry CG archive disks into an Extended RAM Cartridge.

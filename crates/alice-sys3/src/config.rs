@@ -5,6 +5,8 @@ use alloc::string::String;
 #[derive(Clone, Debug)]
 pub struct GameConfig {
     pub sys_ver: u8,
+    /// CG format override: `0` = auto, `1` = gl3, `2` = vsp, `3` = vsp2l, `4` = pms.
+    pub cg_format: u8,
     pub game_id: String,
     pub title: String,
     pub scenario_file: String,
@@ -37,6 +39,7 @@ impl GameConfig {
     pub fn default_config() -> Self {
         Self {
             sys_ver: 3,
+            cg_format: 0,
             game_id: String::from("generic"),
             title: String::from("Alice Saturn"),
             scenario_file: String::from("ADISK.DAT"),
@@ -79,6 +82,18 @@ impl GameConfig {
                 if let Some(n) = parse_u16(val) {
                     cfg.sys_ver = (n as u8).clamp(1, 3);
                 }
+            } else if eq_ci(key, "cg_format") {
+                cfg.cg_format = if eq_ci(val, "gl3") {
+                    1
+                } else if eq_ci(val, "vsp") {
+                    2
+                } else if eq_ci(val, "vsp2l") {
+                    3
+                } else if eq_ci(val, "pms") {
+                    4
+                } else {
+                    0
+                };
             } else if eq_ci(key, "game_id") {
                 cfg.game_id = String::from(val);
             } else if eq_ci(key, "title") {
@@ -146,6 +161,58 @@ impl GameConfig {
         }
 
         cfg
+    }
+
+    #[inline]
+    pub fn is_game(&self, id: &str) -> bool {
+        eq_ci(&self.game_id, id)
+    }
+
+    #[inline]
+    pub fn is_system1_dps(&self) -> bool {
+        self.sys_ver == 1
+            && (self.is_game("dps")
+                || (self.game_id.len() >= 6 && eq_ci(&self.game_id[..6], "dps_sg")))
+    }
+
+    #[inline]
+    pub fn is_sdps(&self) -> bool {
+        self.is_game("sdps_maria") || self.is_game("sdps_tono") || self.is_game("sdps_kaizoku")
+    }
+
+    #[inline]
+    pub fn is_rance4_sys2(&self) -> bool {
+        self.is_game("rance4") || self.is_game("rance4_opt")
+    }
+
+    #[inline]
+    pub fn is_gakuen_senki(&self) -> bool {
+        self.is_game("gakuen") || self.is_game("gakuen_eng") || self.is_game("gakuen_senki")
+    }
+
+    #[inline]
+    pub fn is_ambivalenz(&self) -> bool {
+        self.is_game("ambivalenz_fd") || self.is_game("ambivalenz_cd")
+    }
+
+    #[inline]
+    pub fn is_funnybee_fd(&self) -> bool {
+        self.is_game("funnybee_fd")
+    }
+
+    #[inline]
+    pub fn is_funnybee_cd(&self) -> bool {
+        self.is_game("funnybee_cd")
+    }
+
+    #[inline]
+    pub fn is_little_vampire(&self) -> bool {
+        self.is_game("little_vampire") || self.is_game("little_vampire_eng")
+    }
+
+    #[inline]
+    pub fn is_rance2(&self) -> bool {
+        self.is_game("rance2") || self.is_game("rance2_hint")
     }
 }
 

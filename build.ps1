@@ -87,7 +87,7 @@ $DockerArgs = @(
     "-e", "CARGO_TARGET_DIR=/workspace/target"
 )
 
-$HasAudio = Test-Path $AudioStage
+$HasAudio = (Test-Path $AudioStage) -and (@(Get-ChildItem -Path $AudioStage -Filter "*.wav" -File -ErrorAction SilentlyContinue).Count -gt 0)
 if ($HasAudio -and (-not $UseNativeBin2352)) {
     $DockerArgs += @("-e", "AUDIO_DIR=/workspace/games/${Game}/audio_stage")
 }

@@ -17,6 +17,8 @@ pub fn decode_vsp(
     screen_palette: &mut [[u8; 3]; 256],
     get_palette: bool,
     set_palette: bool,
+    ignore_palette_bank: bool,
+    gakuen_senki: bool,
 ) -> Option<CgRect> {
     if data.len() < 0x3A {
         return None;
@@ -28,7 +30,7 @@ pub fn decode_vsp(
     let width_cols = (ex - sx).max(0) as usize;
     let height = (ey - sy).max(0) as usize;
     let mut base = (data[9] & 0x0F) << 4;
-    if palette_bank != -1 {
+    if !ignore_palette_bank && palette_bank != -1 {
         base = ((palette_bank & 0x0F) as u8) << 4;
     }
 
@@ -40,20 +42,32 @@ pub fn decode_vsp(
             let r = (data[p + 1] & 0x0F) * 0x11;
             let g = (data[p + 2] & 0x0F) * 0x11;
             p += 3;
-            program_palette[b_idx + i] = [r, g, b];
+            if !gakuen_senki || (b | r | g) != 0 {
+                program_palette[b_idx + i] = [r, g, b];
+            }
         }
     }
     if set_palette {
         screen_palette[b_idx..b_idx + 16].copy_from_slice(&program_palette[b_idx..b_idx + 16]);
     }
 
-    let (dx, dy) = cg_dest.unwrap_or((sx * 8, sy));
+    let (dx, dy) = cg_dest.unwrap_or((if gakuen_senki { sx } else { sx * 8 }, sy));
     let width_px = width_cols * 8;
+    let clip_w = if gakuen_senki {
+        match (sx, sy) {
+            (289, 26) => 188,
+            (289, 92) => 190,
+            (278, 208) => 212,
+            _ => width_px,
+        }
+    } else {
+        width_px
+    };
     if !extract_cg || width_cols == 0 || height == 0 || height > 480 {
         return Some(CgRect {
             x: dx,
             y: dy,
-            w: width_px as i32,
+            w: clip_w as i32,
             h: height as i32,
         });
     }
@@ -172,6 +186,9 @@ pub fn decode_vsp(
             }
             let row_base = (out_y as usize) * dst_stride;
             for bit in 0..8usize {
+                if x * 8 + bit >= clip_w {
+                    break;
+                }
                 let px = px_base + bit as i32;
                 if px >= 0 && (px as usize) < dst_stride {
                     let s = 7 - bit;
@@ -191,7 +208,7 @@ pub fn decode_vsp(
     Some(CgRect {
         x: dx,
         y: dy,
-        w: width_px as i32,
+        w: clip_w as i32,
         h: height as i32,
     })
 }

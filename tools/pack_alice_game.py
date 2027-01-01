@@ -56,7 +56,7 @@ def main() -> None:
         if not f.is_file():
             continue
         up = f.name.upper()
-        if up.endswith(".DAT") and up != "AMUS.DAT":
+        if up.endswith(".DAT") and not re.match(r"^[A-Z]MUS\.DAT$", up):
             copy_if_8_3(f, args.cd_out)
             dat_count += 1
         elif up == "VERSION.ALS":
@@ -101,20 +101,31 @@ def main() -> None:
             print(f"Copied pre-rendered BGM {wav.name} -> {dst.name}")
             next_track += 1
     else:
-        amus_path = args.game_dir / "AMUS.DAT"
-        if amus_path.is_file() and args.amus2wav and args.amus2wav.is_file():
-            res = subprocess.run(
-                [str(args.amus2wav), str(amus_path), str(args.audio_out), str(args.bgm_track_base)],
-                check=True,
-                text=True,
-                capture_output=True,
-            )
-            print(res.stdout.strip())
-            existing_wavs = sorted(args.audio_out.glob("*.wav"))
-            next_track = args.bgm_track_base + len(existing_wavs)
-        elif amus_path.is_file():
+        mus_files = [
+            p for p in sorted(args.game_dir.iterdir())
+            if p.is_file() and re.match(r"^[A-Z]MUS\.DAT$", p.name.upper())
+        ]
+        if mus_files and args.amus2wav and args.amus2wav.is_file():
+            seq_idx = 1
+            for mus_path in mus_files:
+                tmp_dir = args.audio_out / f"_tmp_{mus_path.stem.lower()}"
+                tmp_dir.mkdir(parents=True, exist_ok=True)
+                res = subprocess.run(
+                    [str(args.amus2wav), str(mus_path), str(tmp_dir), str(next_track)],
+                    check=True,
+                    text=True,
+                    capture_output=True,
+                )
+                print(res.stdout.strip())
+                for wav in sorted(tmp_dir.glob("*.wav")):
+                    dst = args.audio_out / f"{next_track:02d}_bgm{seq_idx:02d}.wav"
+                    shutil.move(str(wav), str(dst))
+                    next_track += 1
+                    seq_idx += 1
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+        elif mus_files:
             print(
-                "Note: AMUS.DAT found, but --amus2wav was not provided/missing; "
+                "Note: *MUS.DAT found, but --amus2wav was not provided/missing; "
                 "skipping FM BGM rendering (use --amus2wav or --pre-rendered-bgm-dir to add CD-DA BGM)."
             )
 

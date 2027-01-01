@@ -132,6 +132,21 @@ impl Scenario {
         out
     }
 
+    pub fn skip_syseng_string(&mut self, terminator: u8) {
+        while !self.eof() {
+            let mut c = self.getd();
+            if c == terminator {
+                break;
+            }
+            if c == b'\\' && !self.eof() {
+                c = self.getd();
+            }
+            if crate::font::is_sjis_lead(c) && !self.eof() {
+                let _ = self.getd();
+            }
+        }
+    }
+
     #[inline]
     pub fn clear_call_stack(&mut self) {
         self.call_stack.clear();

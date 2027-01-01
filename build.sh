@@ -74,7 +74,11 @@ DOCKER_ENV=(
   -e "SKIP_BIN2352=${SKIP_BIN2352}"
   -e "CARGO_TARGET_DIR=/workspace/target"
 )
-if [ -d "${AUDIO_STAGE}" ] && [ "${SKIP_BIN2352}" = "0" ]; then
+HAS_AUDIO=0
+if [ -d "${AUDIO_STAGE}" ] && compgen -G "${AUDIO_STAGE}/*.wav" >/dev/null; then
+  HAS_AUDIO=1
+fi
+if [ "${HAS_AUDIO}" = "1" ] && [ "${SKIP_BIN2352}" = "0" ]; then
   DOCKER_ENV+=(-e "AUDIO_DIR=/workspace/games/${GAME}/audio_stage")
 fi
 
@@ -92,7 +96,7 @@ OUT_CUE="${OUT_DIR}/${GAME}.cue"
 
 if [ "${SKIP_BIN2352}" = "1" ]; then
   echo "Converting ${GAME}.iso -> MODE1/2352 BIN/CUE with native iso2bin2352..."
-  if [ -d "${AUDIO_STAGE}" ]; then
+  if [ "${HAS_AUDIO}" = "1" ]; then
     "${NATIVE_ISO2BIN}" "${OUT_ISO}" "${OUT_BIN}" "${OUT_CUE}" --audio-dir "${AUDIO_STAGE}"
   else
     "${NATIVE_ISO2BIN}" "${OUT_ISO}" "${OUT_BIN}" "${OUT_CUE}"

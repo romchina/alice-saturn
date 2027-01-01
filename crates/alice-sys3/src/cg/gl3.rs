@@ -97,11 +97,9 @@ pub fn decode_gl3(
                             x += take;
                         } else {
                             let take = ((d2 - 0x80) as usize).min(width_cols - x);
-                            for _ in 0..take {
-                                let v = prev2[pl][x + 1];
-                                cur[pl][x] = v;
-                                x += 1;
-                            }
+                            let v = prev2[pl][x + 1];
+                            cur[pl][x..x + take].fill(v);
+                            x += take;
                         }
                     }
                     0x01 => {
@@ -124,11 +122,9 @@ pub fn decode_gl3(
                     }
                     0x08..=0x0D => {
                         let take = ((d1 - 6) as usize).min(width_cols - x);
-                        for _ in 0..take {
-                            let v = prev2[pl][x + 1];
-                            cur[pl][x] = v;
-                            x += 1;
-                        }
+                        let v = prev2[pl][x + 1];
+                        cur[pl][x..x + take].fill(v);
+                        x += take;
                     }
                     0x0E => {
                         if p >= len {

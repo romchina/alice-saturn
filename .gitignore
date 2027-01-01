@@ -45,6 +45,16 @@ tools/__pycache__/
 *.jpg
 *.jpeg
 *.bmp
+*.lzh
+*.LZH
+*.d88
+*.D88
+*.hdm
+*.HDM
+*.fdi
+*.FDI
+*.mp4
+*.mov
 
 # OS metadata
 .DS_Store

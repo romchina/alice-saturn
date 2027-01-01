@@ -4,7 +4,7 @@
 //! into VDP2's 1024x512 8bpp bitmap VRAM via CPU-DMAC Ch1 inside VBlank.
 
 use crate::audio;
-use crate::cg::{gl3, pms, vsp, CgRect};
+use crate::cg::{gl3, pms, vsp, vsp2l, CgRect};
 use crate::config::GameConfig;
 use crate::dri::DriArchive;
 use crate::font::{self, BitmapFont};
@@ -148,6 +148,15 @@ impl Window {
     }
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CgMode {
+    Auto,
+    Gl3,
+    Vsp,
+    Vsp2l,
+    Pms,
+}
+
 #[derive(Copy, Clone, Debug, Default)]
 pub struct BoxDef {
     pub color: u8,
@@ -204,8 +213,13 @@ pub struct Ags {
     pub boxes: [BoxDef; 20],
 
     pub sys_ver: u8,
+    pub cg_mode: CgMode,
     pub pms_preserve_banks: u8,
     pub is_ningyo: bool,
+    ignore_vsp_palette_bank: bool,
+    is_gakuen_senki: bool,
+    is_funnybee_fd: bool,
+    is_funnybee_cd: bool,
     fade_level: i16,
     fade_white: bool,
 }
@@ -218,6 +232,36 @@ impl Ags {
         let back = LwramBuf::new_zeroed(fb_size)?;
         let cg_archive = DriArchive::open(dir, &cfg.default_cg_file).unwrap_or_else(DriArchive::empty);
         let gaiji = load_gaiji(dir);
+
+        let cg_mode = match cfg.cg_format {
+            1 => CgMode::Gl3,
+            2 => CgMode::Vsp,
+            3 => CgMode::Vsp2l,
+            4 => CgMode::Pms,
+            _ => match cfg.sys_ver {
+                1 => {
+                    if cfg.is_game("bunkasai") || cfg.is_gakuen_senki() || cfg.is_game("intruder") {
+                        CgMode::Vsp
+                    } else if cfg.is_little_vampire() {
+                        CgMode::Vsp2l
+                    } else {
+                        CgMode::Gl3
+                    }
+                }
+                2 => {
+                    if cfg.is_game("ayumi_proto") {
+                        CgMode::Gl3
+                    } else if cfg.is_game("ayumi_fd") || cfg.is_game("ayumi_hint") {
+                        CgMode::Vsp
+                    } else if cfg.is_sdps() {
+                        CgMode::Pms
+                    } else {
+                        CgMode::Auto
+                    }
+                }
+                _ => CgMode::Auto,
+            },
+        };
 
         let mut pal = [[0u8; 3]; 256];
         init_default_palette(&mut pal, cfg.sys_ver);
@@ -263,15 +307,41 @@ impl Ags {
             menu_w: core::array::from_fn(|_| Window::empty()),
             boxes: [BoxDef::default(); 20],
             sys_ver: cfg.sys_ver,
+            cg_mode,
             pms_preserve_banks: cfg.pms_preserve_banks,
             is_ningyo: cfg.is_ningyo,
+            ignore_vsp_palette_bank: cfg.is_ambivalenz(),
+            is_gakuen_senki: cfg.is_gakuen_senki(),
+            is_funnybee_fd: cfg.is_funnybee_fd(),
+            is_funnybee_cd: cfg.is_funnybee_cd(),
             fade_level: 0,
             fade_white: false,
         };
 
-        for i in 0..10 {
-            ags.text_w[i].reset(8, 311, 623, 391, true, false);
-            ags.menu_w[i].reset(464, 80, 623, 240, true, true);
+        if cfg.sys_ver == 1 {
+            ags.text.font_color = 31;
+            ags.text.frame_color = 31;
+            ags.text.back_color = 16;
+            ags.menu.font_color = 31;
+            ags.menu.frame_color = 31;
+            ags.menu.back_color = 16;
+        }
+        init_windows(&mut ags, cfg);
+        ags.text.reset_pos(ags.text_w[0].sx, ags.text_w[0].sy + 2);
+
+        if cfg.is_game("sdps_tono") || cfg.is_game("sdps_kaizoku") {
+            ags.set_box(1, 0, 40, 8, 598, 271);
+        } else if cfg.is_game("prog_fd") {
+            ags.set_box(1, 0, 64, 13, 407, 289);
+            ags.set_box(2, 0, 24, 298, 111, 390);
+            ags.set_box(3, 0, 0, 0, 639, 307);
+            ags.set_box(4, 0, 0, 0, 319, 399);
+            ags.set_box(5, 0, 16 * 8, 310, 77 * 8 - 1, 390);
+            ags.set_box(6, 0, 4 * 8, 310, 76 * 8 - 1, 390);
+            ags.set_box(7, 0, 2 * 8, 317, 56 * 8 - 1, 389);
+            ags.set_box(8, 15, 64, 13, 407, 289);
+            ags.set_box(9, 0, 0, 0, 319, 399);
+            ags.set_box(10, 0, 320, 0, 639, 40);
         }
 
         ags.present();
@@ -410,7 +480,8 @@ impl Ags {
             return;
         }
 
-        let set_pal = self.extract_palette && !self.is_palette_ignored(page);
+        let page_ignored = self.is_palette_ignored(page);
+        let set_pal = self.extract_palette && !page_ignored;
         let get_pal = self.get_palette;
         let dest = self.cg_dest.take();
         let target_buf = if self.dest_screen == 0 {
@@ -419,8 +490,9 @@ impl Ags {
             self.back.as_mut_slice()
         };
 
-        let rect: Option<CgRect> = match self.sys_ver {
-            1 => gl3::decode_gl3(
+        let mut pal_applied = set_pal;
+        let rect: Option<CgRect> = match self.cg_mode {
+            CgMode::Gl3 => gl3::decode_gl3(
                 &self.cg_scratch,
                 target_buf,
                 SCREEN_W,
@@ -434,8 +506,59 @@ impl Ags {
                 get_pal,
                 set_pal,
             ),
-            _ => {
+            CgMode::Vsp => vsp::decode_vsp(
+                &self.cg_scratch,
+                target_buf,
+                SCREEN_W,
+                self.fb_height,
+                dest,
+                self.extract_cg,
+                transparent,
+                self.palette_bank,
+                &mut self.program_palette,
+                &mut self.screen_palette,
+                get_pal,
+                set_pal,
+                self.ignore_vsp_palette_bank,
+                self.is_gakuen_senki,
+            ),
+            CgMode::Vsp2l => {
+                pal_applied = true;
+                vsp2l::decode_vsp2l(
+                    &self.cg_scratch,
+                    target_buf,
+                    SCREEN_W,
+                    self.fb_height,
+                    dest,
+                    self.extract_cg,
+                    transparent,
+                    self.palette_bank,
+                    &mut self.program_palette,
+                    &mut self.screen_palette,
+                )
+            }
+            CgMode::Pms => pms::decode_pms(
+                &self.cg_scratch,
+                target_buf,
+                SCREEN_W,
+                self.fb_height,
+                dest,
+                self.extract_cg,
+                transparent,
+                &mut self.program_palette,
+                &mut self.screen_palette,
+                get_pal,
+                set_pal,
+                self.pms_preserve_banks,
+            ),
+            CgMode::Auto => {
                 if self.cg_scratch[0x08] == 0 {
+                    let sp = if self.is_funnybee_fd || self.is_funnybee_cd {
+                        !page_ignored
+                    } else {
+                        set_pal
+                    };
+                    pal_applied = sp;
                     vsp::decode_vsp(
                         &self.cg_scratch,
                         target_buf,
@@ -448,9 +571,13 @@ impl Ags {
                         &mut self.program_palette,
                         &mut self.screen_palette,
                         get_pal,
-                        set_pal,
+                        sp,
+                        self.ignore_vsp_palette_bank,
+                        self.is_gakuen_senki,
                     )
                 } else {
+                    let sp = set_pal || self.is_funnybee_cd;
+                    pal_applied = sp;
                     pms::decode_pms(
                         &self.cg_scratch,
                         target_buf,
@@ -462,14 +589,14 @@ impl Ags {
                         &mut self.program_palette,
                         &mut self.screen_palette,
                         get_pal,
-                        set_pal,
+                        sp,
                         self.pms_preserve_banks,
                     )
                 }
             }
         };
 
-        if set_pal {
+        if pal_applied {
             self.palette_dirty = true;
         }
         if self.dest_screen == 0 && self.extract_cg {
@@ -657,6 +784,65 @@ impl Ags {
         } else {
             self.box_line(self.dest_screen, b.sx, b.sy, b.ex, b.ey, b.color);
         }
+    }
+
+    /// N88-BASIC block copy (`gsw`: 0=0->0, 1=1->1, 2=0->1, 3=1->0).
+    pub fn gcopy(&mut self, gsc: i32, gde: i32, glx: i32, gly: i32, gsw: i32) {
+        if glx <= 0 || gly <= 0 || gsc < 0 || gde < 0 {
+            return;
+        }
+        let old_src = self.src_screen;
+        let old_dst = self.dest_screen;
+        self.src_screen = if gsw == 0 || gsw == 2 { 0 } else { 1 };
+        self.dest_screen = if gsw == 0 || gsw == 3 { 0 } else { 1 };
+        let sx = (gsc % 80) * 8;
+        let sy = gsc / 80;
+        let dx = (gde % 80) * 8;
+        let dy = gde / 80;
+        self.copy_rect(sx, sy, sx + glx * 8 - 1, sy + gly - 1, dx, dy);
+        self.src_screen = old_src;
+        self.dest_screen = old_dst;
+    }
+
+    /// Checkerboard mesh fill using palette index 255 (Super D.P.S. `W` command).
+    pub fn draw_mesh(&mut self, sx: i32, sy: i32, width: i32, height: i32) {
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        let x0 = sx.max(0);
+        let y0 = sy.max(0);
+        let x1 = (sx + width).min(SCREEN_W as i32);
+        let y1 = (sy + height).min(self.fb_height as i32);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let front = self.front.as_mut_slice();
+        for y in y0..y1 {
+            let phase = (y - sy) & 1;
+            let row = (y as usize) * SCREEN_W;
+            let mut x = sx + phase;
+            while x < x0 {
+                x += 2;
+            }
+            while x < x1 {
+                front[row + x as usize] = 255;
+                x += 2;
+            }
+        }
+        self.invalidate(x0, y0, x1 - x0, y1 - y0);
+    }
+
+    pub fn calculate_menu_max(&self, window: usize, cfg: &GameConfig) -> usize {
+        if cfg.is_game("intruder") {
+            return 6;
+        }
+        if cfg.is_gakuen_senki() {
+            let wi = window.saturating_sub(1).min(9);
+            let w = &self.menu_w[wi];
+            let row_h = (self.menu.font_size + 4).max(1);
+            return ((w.ey - w.sy) / row_h).max(2) as usize;
+        }
+        11
     }
 
     pub fn paint(&mut self, x: i32, y: i32, color: u8) {
@@ -1251,7 +1437,7 @@ fn init_default_palette(pal: &mut [[u8; 3]; 256], sys_ver: u8) {
         [0xFF, 0xFF, 0xFF],
     ];
     pal[..16].copy_from_slice(&base16);
-    if sys_ver == 1 {
+    if sys_ver == 1 || sys_ver == 2 {
         let sys1_hi: [[u8; 3]; 15] = [
             [0x00, 0x00, 0x00],
             [0x00, 0x00, 0xFF],
@@ -1271,8 +1457,79 @@ fn init_default_palette(pal: &mut [[u8; 3]; 256], sys_ver: u8) {
         ];
         pal[0x10..0x1F].copy_from_slice(&sys1_hi);
     }
-    for bank in 1..=14usize {
+    for bank in 1..=15usize {
         pal[bank * 16 + 0x0F] = [0xFF, 0xFF, 0xFF];
+    }
+}
+
+fn init_windows(ags: &mut Ags, cfg: &GameConfig) {
+    for i in 0..10usize {
+        if cfg.is_game("bunkasai") {
+            ags.text_w[i].reset(24, 304, 616, 384, false, false);
+            ags.menu_w[i].reset(440, 18, 620, 178, true, true);
+        } else if cfg.is_game("crescent") {
+            ags.text_w[i].reset(24, 288, 616, 378, false, false);
+            ags.menu_w[i].reset(464, 50, 623, 240, true, true);
+        } else if cfg.is_rance2() {
+            ags.text_w[i].reset(8, 285, 502, 396, false, false);
+            ags.menu_w[i].reset(431, 19, 624, 181, false, true);
+        } else if cfg.is_system1_dps() {
+            ags.text_w[i].reset(48, 288, 594, 393, false, false);
+            ags.menu_w[i].reset(48, 288, 594, 393, false, true);
+        } else if cfg.is_game("fukei") {
+            ags.text_w[i].reset(44, 282, 593, 396, false, false);
+            ags.menu_w[i].reset(460, 14, 635, 214, false, true);
+        } else if cfg.is_game("intruder") {
+            ags.text_w[i].reset(8, 280, 629, 393, false, false);
+            ags.menu_w[i].reset(448, 136, 623, 340, true, true);
+        } else if cfg.is_game("tengu") {
+            ags.text_w[i].reset(44, 282, 593, 396, false, false);
+            ags.menu_w[i].reset(452, 14, 627, 214, false, true);
+        } else if cfg.is_game("toushin_hint") {
+            ags.text_w[i].reset(8, 311, 623, 391, false, false);
+            ags.menu_w[i].reset(452, 14, 627, 214, true, true);
+        } else if cfg.is_little_vampire() {
+            ags.text_w[i].reset(8, 255, 615, 383, false, false);
+            let mey = if cfg.english { 234 } else { 224 };
+            ags.menu_w[i].reset(448, 11, 615, mey, false, true);
+        } else if cfg.is_game("yakata") {
+            ags.text_w[i].reset(48, 288, 594, 393, false, false);
+            ags.menu_w[i].reset(452, 14, 627, 214, false, true);
+        } else if cfg.is_game("dalk_hint") {
+            ags.text_w[i].reset(24, 308, 376, 386, false, false);
+            ags.menu_w[i].reset(404, 28, 604, 244, true, true);
+        } else if cfg.is_game("rance3_hint") {
+            ags.text_w[i].reset(104, 304, 615, 383, false, false);
+            ags.menu_w[i].reset(464, 24, 623, 200, true, true);
+        } else if cfg.is_game("yakata2") {
+            ags.text_w[i].reset(104, 304, 620, 382, false, false);
+            ags.menu_w[i].reset(420, 28, 620, 244, true, true);
+        } else if cfg.is_gakuen_senki() {
+            ags.text_w[i].reset(8, 260, 505, 384, false, false);
+            if i == 1 {
+                ags.menu_w[i].reset(128, 32, 337, 178, true, true);
+            } else {
+                ags.menu_w[i].reset(288, 30, 433, 210, true, true);
+            }
+        } else if cfg.is_game("gakuen_king") {
+            match i {
+                1 => ags.text_w[i].reset(48, 310, 591, 391, false, false),
+                2 => ags.text_w[i].reset(0, 0, 639, 391, false, false),
+                3 => ags.text_w[i].reset(24, 310, 183, 391, false, false),
+                4 => ags.text_w[i].reset(464, 310, 623, 391, false, false),
+                _ => ags.text_w[i].reset(112, 310, 623, 391, false, false),
+            }
+            match i {
+                1 => ags.menu_w[i].reset(32, 16, 191, 216, true, true),
+                2 => ags.menu_w[i].reset(448, 16, 607, 216, true, true),
+                3 => ags.menu_w[i].reset(32, 223, 191, 383, true, true),
+                4 => ags.menu_w[i].reset(448, 223, 607, 383, true, true),
+                _ => ags.menu_w[i].reset(416, 24, 591, 248, true, true),
+            }
+        } else {
+            ags.text_w[i].reset(8, 311, 623, 391, true, false);
+            ags.menu_w[i].reset(464, 80, 623, 240, true, true);
+        }
     }
 }
 

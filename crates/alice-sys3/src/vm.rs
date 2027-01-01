@@ -1,4 +1,7 @@
-//! Complete AliceSoft System 3 NACT bytecode virtual machine (data-driven via `ALICE.CFG`).
+//! Complete AliceSoft System 1-3 NACT bytecode virtual machine (data-driven via `ALICE.CFG`).
+
+mod sys1;
+mod sys2;
 
 use crate::ags::Ags;
 use crate::audio;
@@ -7,14 +10,15 @@ use crate::font::{self, BitmapFont};
 use crate::input::{self, InputState, KEY_CANCEL, KEY_CONFIRM, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_SKIP, KEY_UP};
 use crate::save::{SaveData, SaveManager};
 use crate::scenario::Scenario;
+use alloc::vec;
 use alloc::vec::Vec;
 use yaul::fs::cdfs::{self, DirCache};
 use yaul::{smpc, vdp};
 
 const MAX_VAR: usize = 512;
 const MAX_STRVAR: usize = 10;
-const MAX_VERB: usize = 32;
-const MAX_OBJ: usize = 32;
+const MAX_VERB: usize = 128;
+const MAX_OBJ: usize = 256;
 
 struct MenuItem {
     addr: usize,
@@ -39,8 +43,8 @@ pub struct Vm {
     tvars: [Vec<u8>; MAX_STRVAR],
     var_stack: [[u16; 20]; 30],
     tvar_stack: [[Vec<u8>; MAX_STRVAR]; 30],
-    caption_verb: [Vec<u8>; MAX_VERB],
-    caption_obj: [Vec<u8>; MAX_OBJ],
+    caption_verb: Vec<Vec<u8>>,
+    caption_obj: Vec<Vec<u8>>,
     tvar_index: u16,
 
     menu_items: Vec<MenuItem>,
@@ -52,6 +56,12 @@ pub struct Vm {
     clear_text: bool,
     column: bool,
     show_push: bool,
+    opening_done: bool,
+    text_refresh: bool,
+    enable_graphics: bool,
+    sys1_map_page: u16,
+    sys1_paint_x: i32,
+    sys1_paint_y: i32,
     mouse_sense: i32,
     rng_seed: u32,
 }
@@ -66,7 +76,27 @@ impl Vm {
             ags.clear_loading_screen();
         }
         let save = SaveManager::new(&cfg.bup_prefix);
-        let (caption_verb, caption_obj) = load_verb_obj(&dir, &cfg.verb_obj_file);
+        let verb_file = if cfg.is_game("rance2_hint") && dir.find(&cfg.verb_obj_file).is_none() {
+            "GG00.DAT"
+        } else {
+            cfg.verb_obj_file.as_str()
+        };
+        let (caption_verb, caption_obj) = load_verb_obj(&dir, verb_file);
+        let mut tvars: [Vec<u8>; MAX_STRVAR] = core::array::from_fn(|_| Vec::new());
+        if cfg.is_system1_dps() {
+            const DPS_NAMES: [&[u8]; 7] = [
+                &[0x83, 0x4A, 0x83, 0x58, 0x83, 0x5E, 0x83, 0x80], // カスタム
+                &[0x83, 0x8A, 0x81, 0x5B, 0x83, 0x69, 0x83, 0x58], // リーナス
+                &[0x82, 0xA9, 0x82, 0xC2, 0x82, 0xDD],             // かつみ
+                &[0x97, 0x52, 0x94, 0xFC, 0x8E, 0x71],             // 由美子
+                &[0x82, 0xA2, 0x82, 0xC2, 0x82, 0xDD],             // いつみ
+                &[0x82, 0xD0, 0x82, 0xC6, 0x82, 0xDD],             // ひとみ
+                &[0x90, 0x5E, 0x97, 0x9D, 0x8E, 0x71],             // 真理子
+            ];
+            for (i, name) in DPS_NAMES.iter().enumerate() {
+                tvars[i].extend_from_slice(name);
+            }
+        }
 
         Some(Self {
             dir,
@@ -76,7 +106,7 @@ impl Vm {
             save,
             input: InputState::new(),
             vars: [0; MAX_VAR],
-            tvars: core::array::from_fn(|_| Vec::new()),
+            tvars,
             var_stack: [[0; 20]; 30],
             tvar_stack: core::array::from_fn(|_| core::array::from_fn(|_| Vec::new())),
             caption_verb,
@@ -88,9 +118,15 @@ impl Vm {
             text_window: 1,
             text_wait_frames: 0,
             wait_keydown: true,
-            clear_text: false,
+            clear_text: true,
             column: true,
             show_push: true,
+            opening_done: false,
+            text_refresh: false,
+            enable_graphics: true,
+            sys1_map_page: 0,
+            sys1_paint_x: -1,
+            sys1_paint_y: -1,
             mouse_sense: 16,
             rng_seed: 0x1357_9BDF,
         })
@@ -103,6 +139,14 @@ impl Vm {
     }
 
     fn step(&mut self) {
+        if self.cfg.sys_ver == 1
+            && !self.opening_done
+            && self.sco.page() == 0
+            && self.sco.current_addr() == 2
+        {
+            self.sys1_opening();
+        }
+
         let Some(cmd) = self.sco.fetch_command() else {
             self.ags.present();
             vdp::sync(None);
@@ -111,13 +155,16 @@ impl Vm {
 
         if self.verb_obj && cmd != b'[' && cmd != b':' {
             self.sco.ungetd();
-            self.cmd_open_verb();
+            if self.cfg.sys_ver == 1 {
+                self.sys1_cmd_open_verb();
+            } else {
+                self.cmd_open_verb();
+            }
             return;
         }
 
         match cmd {
             b'!' => self.cmd_calc(),
-            b'{' => self.cmd_branch(),
             b'}' => {}
             b'@' => {
                 let next = self.sco.getw() as usize;
@@ -140,37 +187,44 @@ impl Vm {
             b':' => self.cmd_set_verbobj2(),
             b']' => self.cmd_open_menu(),
             b'A' => self.cmd_a(),
-            b'B' => self.cmd_b(),
-            b'D' => {}
-            b'E' => self.cmd_e(),
             b'F' => self.sco.jump_to(2),
-            b'G' => self.cmd_g(),
-            b'H' => self.cmd_h(),
-            b'I' => self.cmd_i(),
-            b'J' => self.cmd_j(),
-            b'K' => self.cmd_k(),
-            b'L' => self.cmd_l(),
-            b'M' => self.cmd_m(),
-            b'N' => {
-                let _ = self.sco.getd();
-                let _ = self.cali();
-                let _ = self.cali();
-            }
-            b'O' => self.cmd_o(),
-            b'P' => self.cmd_p(),
-            b'Q' => self.cmd_q(),
             b'R' => self.cmd_r(),
             b'S' => self.cmd_s(),
-            b'T' => self.cmd_t(),
-            b'U' => self.cmd_u(),
-            b'V' => self.cmd_v(),
-            b'W' => self.cmd_w(),
             b'X' => self.cmd_x(),
-            b'Y' => self.cmd_y(),
-            b'Z' => self.cmd_z(),
             b'\'' | b'"' => self.cmd_message(cmd),
             _ if is_message(cmd) => self.cmd_message(cmd),
-            _ => {}
+            _ => match self.cfg.sys_ver {
+                1 => self.step_sys1(cmd),
+                2 => self.step_sys2(cmd),
+                _ => match cmd {
+                    b'{' => self.cmd_branch(),
+                    b'B' => self.cmd_b(),
+                    b'D' => {}
+                    b'E' => self.cmd_e(),
+                    b'G' => self.cmd_g(),
+                    b'H' => self.cmd_h(),
+                    b'I' => self.cmd_i(),
+                    b'J' => self.cmd_j(),
+                    b'K' => self.cmd_k(),
+                    b'L' => self.cmd_l(),
+                    b'M' => self.cmd_m(),
+                    b'N' => {
+                        let _ = self.sco.getd();
+                        let _ = self.cali();
+                        let _ = self.cali();
+                    }
+                    b'O' => self.cmd_o(),
+                    b'P' => self.cmd_p(),
+                    b'Q' => self.cmd_q(),
+                    b'T' => self.cmd_t(),
+                    b'U' => self.cmd_u(),
+                    b'V' => self.cmd_v(),
+                    b'W' => self.cmd_w(),
+                    b'Y' => self.cmd_y(),
+                    b'Z' => self.cmd_z(),
+                    _ => {}
+                },
+            },
         }
     }
 
@@ -205,6 +259,9 @@ impl Vm {
             let addr = self.sco.getw() as usize;
             self.menu_items.push(MenuItem { addr, verb: 0, obj: 0 });
             self.ags.draw_menu = true;
+            if self.cfg.is_gakuen_senki() {
+                self.menu_window = 2;
+            }
         }
     }
 
@@ -213,6 +270,9 @@ impl Vm {
             let d = self.sco.default_addr();
             self.sco.jump_to(d);
             return;
+        }
+        if self.cfg.is_system1_dps() && !self.text_refresh {
+            self.cmd_a();
         }
         let count = self.menu_items.len();
         let sel = self.menu_select(count);
@@ -251,21 +311,22 @@ impl Vm {
             self.sco.jump_to(d);
             return;
         }
-        let mut chk = [false; MAX_VERB];
+        let mut chk = vec![false; MAX_VERB];
         for item in &self.menu_items {
             if item.verb < MAX_VERB {
                 chk[item.verb] = true;
             }
         }
-        let mut ids = [0usize; MAX_VERB];
+        let mut ids = Vec::with_capacity(32);
         let mut count = 0usize;
         self.ags.clear_menu_window(self.menu_window);
         self.ags.draw_menu = true;
         for v in 0..MAX_VERB {
             if chk[v] && count < MAX_VERB {
-                self.ags.draw_text(&self.caption_verb[v]);
+                let cap = self.caption_verb.get(v).map(|s| s.as_slice()).unwrap_or(&[]);
+                self.ags.draw_text(cap);
                 self.ags.menu.newline();
-                ids[count] = v;
+                ids.push(v);
                 count += 1;
             }
         }
@@ -287,8 +348,8 @@ impl Vm {
     }
 
     fn cmd_open_obj(&mut self, verb: usize) {
-        let mut chk = [false; MAX_OBJ];
-        let mut addr = [0usize; MAX_OBJ];
+        let mut chk = vec![false; MAX_OBJ];
+        let mut addr = vec![0usize; MAX_OBJ];
         for item in &self.menu_items {
             if item.verb == verb && item.obj < MAX_OBJ {
                 chk[item.obj] = true;
@@ -302,15 +363,16 @@ impl Vm {
         chk[0] = false;
         addr[0] = self.sco.default_addr();
 
-        let mut ids = [0usize; MAX_OBJ];
+        let mut ids = Vec::with_capacity(32);
         let mut count = 0usize;
         self.ags.clear_menu_window(self.menu_window);
         self.ags.draw_menu = true;
         for o in 0..MAX_OBJ {
             if chk[o] && count < MAX_OBJ {
-                self.ags.draw_text(&self.caption_obj[o]);
+                let cap = self.caption_obj.get(o).map(|s| s.as_slice()).unwrap_or(&[]);
+                self.ags.draw_text(cap);
                 self.ags.menu.newline();
-                ids[count] = o;
+                ids.push(o);
                 count += 1;
             }
         }
@@ -321,7 +383,7 @@ impl Vm {
             self.ags.draw_text(&[0x96, 0xDF, 0x82, 0xE9]);
         }
         self.ags.menu.newline();
-        ids[count] = 0;
+        ids.push(0);
         count += 1;
         self.ags.draw_menu = false;
 
@@ -429,6 +491,9 @@ impl Vm {
             }
         }
         self.ags.clear_text_window(self.text_window, true);
+        if self.cfg.is_system1_dps() {
+            self.text_refresh = true;
+        }
         self.ags.present();
     }
 
@@ -610,6 +675,92 @@ impl Vm {
         }
     }
 
+    fn load_save_slot(&mut self, slot: u8) -> bool {
+        let Some(sd) = self.save.load_slot(slot) else {
+            return false;
+        };
+        self.vars = sd.vars;
+        self.tvars = sd.tvars;
+        self.var_stack = sd.var_stack;
+        self.tvar_stack = sd.tvar_stack;
+        self.ags.set_all_palette(sd.palette);
+        self.ags.set_screen_height(sd.screen_height as usize);
+        self.text_window = (sd.text_window as usize).clamp(1, 10);
+        self.menu_window = (sd.menu_window as usize).clamp(1, 10);
+        self.ags.text.font_color = sd.text_font_color;
+        self.ags.text.frame_color = sd.text_frame_color;
+        self.ags.text.back_color = sd.text_back_color;
+        self.ags.menu.font_color = sd.menu_font_color;
+        self.ags.menu.frame_color = sd.menu_frame_color;
+        self.ags.menu.back_color = sd.menu_back_color;
+        if sd.text_font_size != 0 {
+            self.ags.text.font_size = (sd.text_font_size as i32).max(16);
+            self.ags.menu.font_size = (sd.menu_font_size as i32).max(16);
+            self.ags.palette_bank = sd.palette_bank as i32;
+            for i in 0..10 {
+                let tw = sd.text_w[i];
+                self.ags.text_w[i].reset(
+                    tw.0 as i32,
+                    tw.1 as i32,
+                    tw.2 as i32,
+                    tw.3 as i32,
+                    (tw.4 & 1) != 0,
+                    (tw.4 & 2) != 0,
+                );
+                let mw = sd.menu_w[i];
+                self.ags.menu_w[i].reset(
+                    mw.0 as i32,
+                    mw.1 as i32,
+                    mw.2 as i32,
+                    mw.3 as i32,
+                    (mw.4 & 1) != 0,
+                    (mw.4 & 2) != 0,
+                );
+            }
+        }
+        self.sco.clear_call_stack();
+        let _ = self.sco.page_jump(&self.dir, sd.page as usize, sd.addr as usize);
+        audio::play_music(sd.music);
+        true
+    }
+
+    fn save_to_slot(&mut self, slot: u8) -> bool {
+        let rtc = smpc::rtc();
+        let text_w = core::array::from_fn(|i| {
+            let w = &self.ags.text_w[i];
+            (w.sx as i16, w.sy as i16, w.ex as i16, w.ey as i16, (w.frame as u8) | ((w.save as u8) << 1))
+        });
+        let menu_w = core::array::from_fn(|i| {
+            let w = &self.ags.menu_w[i];
+            (w.sx as i16, w.sy as i16, w.ex as i16, w.ey as i16, (w.frame as u8) | ((w.save as u8) << 1))
+        });
+        let sd = SaveData {
+            page: self.sco.page() as u16,
+            addr: self.sco.current_addr() as u16,
+            music: audio::current_music(),
+            vars: self.vars,
+            tvars: self.tvars.clone(),
+            var_stack: self.var_stack,
+            tvar_stack: self.tvar_stack.clone(),
+            palette: self.ags.screen_palette,
+            screen_height: self.ags.screen_height as u16,
+            text_window: self.text_window as u8,
+            menu_window: self.menu_window as u8,
+            text_font_color: self.ags.text.font_color,
+            text_frame_color: self.ags.text.frame_color,
+            text_back_color: self.ags.text.back_color,
+            menu_font_color: self.ags.menu.font_color,
+            menu_frame_color: self.ags.menu.frame_color,
+            menu_back_color: self.ags.menu.back_color,
+            text_font_size: self.ags.text.font_size.max(16) as u16,
+            menu_font_size: self.ags.menu.font_size.max(16) as u16,
+            palette_bank: self.ags.palette_bank as i16,
+            text_w,
+            menu_w,
+        };
+        self.save.save_slot(slot, &sd, rtc)
+    }
+
     fn cmd_l(&mut self) {
         let index = self.cali();
         if index == 0 {
@@ -619,49 +770,7 @@ impl Vm {
                 self.vars[21..41].copy_from_slice(&u_vars);
             }
         } else if (1..=26).contains(&index) {
-            if let Some(sd) = self.save.load_slot(index as u8) {
-                self.vars = sd.vars;
-                self.tvars = sd.tvars;
-                self.var_stack = sd.var_stack;
-                self.tvar_stack = sd.tvar_stack;
-                self.ags.set_all_palette(sd.palette);
-                self.ags.set_screen_height(sd.screen_height as usize);
-                self.text_window = (sd.text_window as usize).clamp(1, 10);
-                self.menu_window = (sd.menu_window as usize).clamp(1, 10);
-                self.ags.text.font_color = sd.text_font_color;
-                self.ags.text.frame_color = sd.text_frame_color;
-                self.ags.text.back_color = sd.text_back_color;
-                self.ags.menu.font_color = sd.menu_font_color;
-                self.ags.menu.frame_color = sd.menu_frame_color;
-                self.ags.menu.back_color = sd.menu_back_color;
-                if sd.text_font_size != 0 {
-                    self.ags.text.font_size = (sd.text_font_size as i32).max(16);
-                    self.ags.menu.font_size = (sd.menu_font_size as i32).max(16);
-                    self.ags.palette_bank = sd.palette_bank as i32;
-                    for i in 0..10 {
-                        let tw = sd.text_w[i];
-                        self.ags.text_w[i].reset(
-                            tw.0 as i32,
-                            tw.1 as i32,
-                            tw.2 as i32,
-                            tw.3 as i32,
-                            (tw.4 & 1) != 0,
-                            (tw.4 & 2) != 0,
-                        );
-                        let mw = sd.menu_w[i];
-                        self.ags.menu_w[i].reset(
-                            mw.0 as i32,
-                            mw.1 as i32,
-                            mw.2 as i32,
-                            mw.3 as i32,
-                            (mw.4 & 1) != 0,
-                            (mw.4 & 2) != 0,
-                        );
-                    }
-                }
-                self.sco.clear_call_stack();
-                let _ = self.sco.page_jump(&self.dir, sd.page as usize, sd.addr as usize);
-                audio::play_music(sd.music);
+            if self.load_save_slot(index as u8) {
                 self.vars[0] = 0;
             }
         } else if (101..=126).contains(&index) {
@@ -732,45 +841,13 @@ impl Vm {
 
     fn cmd_q(&mut self) {
         let index = self.cali();
-        let rtc = smpc::rtc();
         if index == 0 {
+            let rtc = smpc::rtc();
             let mut u_vars = [0u16; 20];
             u_vars.copy_from_slice(&self.vars[21..41]);
             let _ = self.save.save_global(&u_vars, &self.tvars, rtc);
         } else if (1..=26).contains(&index) {
-            let text_w = core::array::from_fn(|i| {
-                let w = &self.ags.text_w[i];
-                (w.sx as i16, w.sy as i16, w.ex as i16, w.ey as i16, (w.frame as u8) | ((w.save as u8) << 1))
-            });
-            let menu_w = core::array::from_fn(|i| {
-                let w = &self.ags.menu_w[i];
-                (w.sx as i16, w.sy as i16, w.ex as i16, w.ey as i16, (w.frame as u8) | ((w.save as u8) << 1))
-            });
-            let sd = SaveData {
-                page: self.sco.page() as u16,
-                addr: self.sco.current_addr() as u16,
-                music: audio::current_music(),
-                vars: self.vars,
-                tvars: self.tvars.clone(),
-                var_stack: self.var_stack,
-                tvar_stack: self.tvar_stack.clone(),
-                palette: self.ags.screen_palette,
-                screen_height: self.ags.screen_height as u16,
-                text_window: self.text_window as u8,
-                menu_window: self.menu_window as u8,
-                text_font_color: self.ags.text.font_color,
-                text_frame_color: self.ags.text.frame_color,
-                text_back_color: self.ags.text.back_color,
-                menu_font_color: self.ags.menu.font_color,
-                menu_frame_color: self.ags.menu.frame_color,
-                menu_back_color: self.ags.menu.back_color,
-                text_font_size: self.ags.text.font_size.max(16) as u16,
-                menu_font_size: self.ags.menu.font_size.max(16) as u16,
-                palette_bank: self.ags.palette_bank as i16,
-                text_w,
-                menu_w,
-            };
-            let ok = self.save.save_slot(index as u8, &sd, rtc);
+            let ok = self.save_to_slot(index as u8);
             self.vars[0] = if ok { 1 } else { 0 };
         }
     }
@@ -1058,14 +1135,66 @@ impl Vm {
             252 => self.vars[0] = if self.cfg.is_yakata3_fd { 4 } else { 8 },
             253 => self.show_push = param == 0,
             254 => self.vars[0] = self.cfg.y254_platform,
-            255 => {
-                // Soft reset back to page 0 on quit request on console hardware.
-                audio::stop_music();
-                self.ags.set_screen_height(400);
-                let _ = self.sco.page_jump(&self.dir, 0, 2);
-            }
+            255 => self.soft_reset(),
             _ => {}
         }
+    }
+
+    fn wait_frames(&mut self, frames: u32) {
+        let synced = self.ags.present();
+        let rem = if synced { frames.saturating_sub(1) } else { frames };
+        for _ in 0..rem {
+            vdp::sync(None);
+        }
+    }
+
+    fn wait_ms(&mut self, ms: u32) {
+        let frames = (ms.saturating_mul(60) + 999) / 1000;
+        self.wait_frames(frames);
+    }
+
+    fn wait_keyquit_ms(&mut self, ms: u32) {
+        let max_h = self.ags.screen_height as i32;
+        let frames = (ms.saturating_mul(60) + 999) / 1000;
+        for _ in 0..frames {
+            vdp::sync(None);
+            if self.input.poll(max_h) != 0 {
+                self.input.wait_key_release(0xFF, max_h);
+                break;
+            }
+        }
+    }
+
+    fn wait_any_key_release(&mut self) {
+        let max_h = self.ags.screen_height as i32;
+        loop {
+            vdp::sync(None);
+            if self.input.poll(max_h) != 0 {
+                break;
+            }
+        }
+        self.input.sleep_frames(6);
+        self.input.wait_key_release(0xFF, max_h);
+    }
+
+    fn soft_reset(&mut self) {
+        audio::stop_music();
+        self.opening_done = false;
+        self.ags.set_screen_height(400);
+        let _ = self.sco.page_jump(&self.dir, 0, 2);
+    }
+
+    fn draw_uint_decimal(&mut self, mut val: u16) {
+        let mut buf = [b'0'; 5];
+        for i in (0..5).rev() {
+            buf[i] = b'0' + (val % 10) as u8;
+            val /= 10;
+        }
+        let mut p = 0usize;
+        while p < 4 && buf[p] == b'0' {
+            p += 1;
+        }
+        self.ags.draw_text(&buf[p..]);
     }
 
     fn cmd_z(&mut self) {
@@ -1118,6 +1247,9 @@ impl Vm {
         };
         self.ags.draw_text(&buf);
         if !self.ags.draw_menu {
+            if self.cfg.is_system1_dps() {
+                self.text_refresh = false;
+            }
             self.ags.present();
             if self.text_wait_frames > 0 {
                 self.input.sleep_frames(self.text_wait_frames.min(4));
@@ -1126,6 +1258,14 @@ impl Vm {
     }
 
     fn cali(&mut self) -> u16 {
+        match self.cfg.sys_ver {
+            1 => self.cali_sys1(),
+            2 => self.cali_sys2(),
+            _ => self.cali_sys3(),
+        }
+    }
+
+    fn cali_sys3(&mut self) -> u16 {
         let mut stack = [0u32; 64];
         let mut p = 1usize;
 
@@ -1221,9 +1361,9 @@ impl Vm {
     }
 }
 
-fn load_verb_obj(dir: &DirCache, file_name: &str) -> ([Vec<u8>; MAX_VERB], [Vec<u8>; MAX_OBJ]) {
-    let mut verbs: [Vec<u8>; MAX_VERB] = core::array::from_fn(|_| Vec::new());
-    let mut objs: [Vec<u8>; MAX_OBJ] = core::array::from_fn(|_| Vec::new());
+fn load_verb_obj(dir: &DirCache, file_name: &str) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let mut verbs: Vec<Vec<u8>> = Vec::new();
+    let mut objs: Vec<Vec<u8>> = Vec::new();
     let Some(entry) = dir.find(file_name) else {
         return (verbs, objs);
     };
@@ -1283,23 +1423,21 @@ fn load_verb_obj(dir: &DirCache, file_name: &str) -> ([Vec<u8>; MAX_VERB], [Vec<
     if count != 4 {
         return (verbs, objs);
     }
-    let d1 = nums[1];
-    let d2 = nums[2];
-    for i in 0..d1 {
+    let d1 = nums[1].min(MAX_VERB);
+    let d2 = nums[2].min(MAX_OBJ);
+    verbs.reserve(d1);
+    objs.reserve(d2);
+    for _ in 0..d1 {
         let Some(line) = lines.next() else {
             break;
         };
-        if i < MAX_VERB {
-            verbs[i].extend_from_slice(line);
-        }
+        verbs.push(line.to_vec());
     }
-    for i in 0..d2 {
+    for _ in 0..d2 {
         let Some(line) = lines.next() else {
             break;
         };
-        if i < MAX_OBJ {
-            objs[i].extend_from_slice(line);
-        }
+        objs.push(line.to_vec());
     }
     (verbs, objs)
 }
